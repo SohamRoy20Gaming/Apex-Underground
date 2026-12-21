@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_executable(ApexUnderground WIN32
     src/main.cpp
+    assets/app.rc
 )
 
 target_include_directories(ApexUnderground PRIVATE src)
