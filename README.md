@@ -1,5 +1,13 @@
 # Apex Underground
 
+![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?style=for-the-badge&logo=cplusplus&logoColor=white)
+![OpenGL](https://img.shields.io/badge/OpenGL-3.3%20Core-5586A4?style=for-the-badge&logo=opengl&logoColor=white)
+![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white)
+![GLSL](https://img.shields.io/badge/Shaders-GLSL%20330-FF2E88?style=for-the-badge)
+![Audio](https://img.shields.io/badge/Audio-Win32%20waveOut-00D8FF?style=for-the-badge)
+![Build](https://img.shields.io/badge/Build-MinGW--w64%20%7C%20CMake-064F8C?style=for-the-badge&logo=cmake&logoColor=white)
+![Dependencies](https://img.shields.io/badge/Dependencies-None-22C55E?style=for-the-badge)
+
 A 3D night street-racing game built in **C++17** with **Win32 + OpenGL 3.3 Core**, inspired by *Need for Speed: Underground*. Compiles to a standalone Windows executable with zero external runtime DLLs.
 
 ---
