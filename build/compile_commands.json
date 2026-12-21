@@ -1,0 +1,8 @@
+[
+{
+  "directory": "E:/Pross/Apex Underground/build",
+  "command": "C:\\Users\\007\\AppData\\Local\\Microsoft\\WinGet\\Packages\\BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\\mingw64\\bin\\c++.exe -I\"E:/Pross/Apex Underground/src\" -g -std=gnu++17 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -DWIN32_LEAN_AND_MEAN -DNOMINMAX -o CMakeFiles\\ApexUnderground.dir\\src\\main.cpp.obj -c \"E:\\Pross\\Apex Underground\\src\\main.cpp\"",
+  "file": "E:/Pross/Apex Underground/src/main.cpp",
+  "output": "E:/Pross/Apex Underground/build/CMakeFiles/ApexUnderground.dir/src/main.cpp.obj"
+}
+]
