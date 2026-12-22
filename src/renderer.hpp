@@ -66,6 +66,10 @@ public:
     std::vector<Vec3> rainDrops;
     Rng rng{424242u};
 
+    // Runtime graphics settings
+    float bloomScale = 1.0f;         // 0.0=Off, 0.45=Low, 1.0=High
+    bool motionBlurEnabled = true;
+
     bool init(int w, int h, std::string* err = nullptr) {
         width = w; height = h;
         tex.initAll();
@@ -241,9 +245,9 @@ public:
         compositeShader.setInt("uScene", 0);
         compositeShader.setInt("uBloom", 1);
         compositeShader.setFloat("uExposure", exposure);
-        compositeShader.setFloat("uBloomStrength", 0.62f + nosIntensity * 0.25f);
+        compositeShader.setFloat("uBloomStrength", (0.62f + nosIntensity * 0.25f) * bloomScale);
         compositeShader.setFloat("uNos", nosIntensity);
-        compositeShader.setFloat("uSpeed", speedNorm);
+        compositeShader.setFloat("uSpeed", motionBlurEnabled ? speedNorm : 0.0f);
         compositeShader.setFloat("uTime", time);
         screenQuad.draw();
     }
@@ -1069,20 +1073,33 @@ private:
                 float r2 = dot(centered, centered);
                 // Subtle chromatic aberration kick during NOS & high speed!
                 float ca = (uNos * 0.009 + max(0.0, uSpeed - 0.65) * 0.004) * r2;
-                vec3 hdr;
-                hdr.r = texture(uScene, vUV + centered * ca).r;
-                hdr.g = texture(uScene, vUV).g;
-                hdr.b = texture(uScene, vUV - centered * ca).b;
+                // Authentic NFS: Underground (2003) peripheral radial motion blur at high speed / NOS!
+                float blurAmt = (uNos * 0.018 + max(0.0, uSpeed - 0.56) * 0.016) * r2 * 2.2;
+                vec3 hdr = vec3(0.0);
+                if (blurAmt > 0.0008) {
+                    for (int t = 0; t < 5; ++t) {
+                        float f = float(t) / 4.0;
+                        vec2 uvT = vUV - centered * (blurAmt * f);
+                        hdr.r += texture(uScene, uvT + centered * ca).r;
+                        hdr.g += texture(uScene, uvT).g;
+                        hdr.b += texture(uScene, uvT - centered * ca).b;
+                    }
+                    hdr *= 0.2;
+                } else {
+                    hdr.r = texture(uScene, vUV + centered * ca).r;
+                    hdr.g = texture(uScene, vUV).g;
+                    hdr.b = texture(uScene, vUV - centered * ca).b;
+                }
 
-                vec3 bloom = texture(uBloom, vUV).rgb * uBloomStrength;
+                vec3 bloom = texture(uBloom, vUV).rgb * (uBloomStrength + max(0.0, uSpeed - 0.65) * 0.14);
                 vec3 col = hdr + bloom;
 
-                // NOS radial cyan speed lines near screen edges
+                // NOS & high-speed radial streaks near screen edges
                 float ang = atan(centered.y, centered.x);
                 float dist = length(centered);
                 float streak = pow(max(sin(ang * 42.0 + uTime * 18.0) * sin(ang * 19.0 - uTime * 11.0), 0.0), 6.0);
-                float edgeMask = smoothstep(0.26, 0.72, dist);
-                col += vec3(0.10, 0.68, 1.0) * streak * edgeMask * (uNos * 0.65 + max(0.0, uSpeed - 0.72) * 0.35);
+                float edgeMask = smoothstep(0.24, 0.72, dist);
+                col += vec3(0.14, 0.76, 1.0) * streak * edgeMask * (uNos * 0.72 + max(0.0, uSpeed - 0.66) * 0.42);
 
                 // ACES filmic tone map + subtle vignette
                 col = aces(col * uExposure);

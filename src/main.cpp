@@ -63,34 +63,59 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_KEYDOWN:
         handle_keydown: {
             bool first = ((lp & (1 << 30)) == 0);
-            if (wp == 'W' || wp == VK_UP)    { g_input.up = true; if (first) g_input.upPressed = true; }
-            if (wp == 'S' || wp == VK_DOWN)  { g_input.down = true; if (first) g_input.downPressed = true; }
-            if (wp == 'A' || wp == VK_LEFT)  { g_input.left = true; if (first) g_input.leftPressed = true; }
-            if (wp == 'D' || wp == VK_RIGHT) { g_input.right = true; if (first) g_input.rightPressed = true; }
-            if (wp == VK_SPACE)              { g_input.handbrake = true; }
-            if (wp == VK_SHIFT || wp == 'N') { g_input.nos = true; }
-            if (first) {
-                if (wp == VK_RETURN) g_input.enter = true;
-                if (wp == VK_ESCAPE) { g_input.back = true; g_input.pausePressed = true; }
-                if (wp == 'P')       g_input.pausePressed = true;
-                if (wp == 'C')       g_input.camPressed = true;
-                if (wp == 'R')       g_input.resetPressed = true;
-                if (wp == 'M')       g_input.musicPressed = true;
-                if (wp == 'V')       g_input.rainPressed = true;
-                if (wp == 'G')       g_input.garagePressed = true;
-                if (wp == VK_F11)    toggleFullscreen(hwnd);
+            if (g_game && g_game->isCapturingKey()) {
+                if (first) {
+                    if (wp == VK_ESCAPE) {
+                        g_input.back = true;
+                    } else if (wp != VK_LWIN && wp != VK_RWIN) {
+                        g_input.lastPressedVK = au::normalizeVK(wp);
+                    }
+                }
+                return 0;
             }
+            const auto& kb = g_game ? g_game->save.keys : au::KeyBindings{};
+            // Menu navigation (arrows always work + bound accel/brake/left/right!)
+            if (first) {
+                if (wp == VK_UP || au::vkMatches(kb.accel, wp))         g_input.upPressed = true;
+                if (wp == VK_DOWN || au::vkMatches(kb.brake, wp))       g_input.downPressed = true;
+                if (wp == VK_LEFT || au::vkMatches(kb.steerLeft, wp))   g_input.leftPressed = true;
+                if (wp == VK_RIGHT || au::vkMatches(kb.steerRight, wp)) g_input.rightPressed = true;
+                if (wp == VK_TAB)                                       g_input.tabPressed = true;
+                if (wp == VK_RETURN)                                    g_input.enter = true;
+                if (wp == VK_ESCAPE) { g_input.back = true; g_input.pausePressed = true; }
+                if (wp == 'P')                                          g_input.pausePressed = true;
+                if (wp == 'G')                                          g_input.garagePressed = true;
+                if (wp == VK_F11)                                       toggleFullscreen(hwnd);
+                if (au::vkMatches(kb.shiftUp, wp))                      g_input.shiftUpPressed = true;
+                if (au::vkMatches(kb.shiftDown, wp))                    g_input.shiftDownPressed = true;
+                if (au::vkMatches(kb.camera, wp))                       g_input.camPressed = true;
+                if (au::vkMatches(kb.resetCar, wp))                     g_input.resetPressed = true;
+                if (au::vkMatches(kb.music, wp))                        g_input.musicPressed = true;
+                if (au::vkMatches(kb.rain, wp))                         g_input.rainPressed = true;
+            }
+            // Driving held states (respect user custom binds!)
+            if (au::vkMatches(kb.accel, wp) || wp == VK_UP)             g_input.up = true;
+            if (au::vkMatches(kb.brake, wp) || wp == VK_DOWN)           g_input.down = true;
+            if (au::vkMatches(kb.steerLeft, wp) || wp == VK_LEFT)       g_input.left = true;
+            if (au::vkMatches(kb.steerRight, wp) || wp == VK_RIGHT)     g_input.right = true;
+            if (au::vkMatches(kb.handbrake, wp)) {
+                g_input.handbrake = true;
+                if (first && kb.shiftUp == 'E') g_input.shiftUpPressed = true;
+            }
+            if (au::vkMatches(kb.nos, wp) || (kb.nos == VK_SHIFT && wp == 'N')) g_input.nos = true;
             return 0;
         }
         case WM_KEYUP:
-        handle_keyup:
-            if (wp == 'W' || wp == VK_UP)    g_input.up = false;
-            if (wp == 'S' || wp == VK_DOWN)  g_input.down = false;
-            if (wp == 'A' || wp == VK_LEFT)  g_input.left = false;
-            if (wp == 'D' || wp == VK_RIGHT) g_input.right = false;
-            if (wp == VK_SPACE)              g_input.handbrake = false;
-            if (wp == VK_SHIFT || wp == 'N') g_input.nos = false;
+        handle_keyup: {
+            const auto& kb = g_game ? g_game->save.keys : au::KeyBindings{};
+            if (au::vkMatches(kb.accel, wp) || wp == VK_UP)             g_input.up = false;
+            if (au::vkMatches(kb.brake, wp) || wp == VK_DOWN)           g_input.down = false;
+            if (au::vkMatches(kb.steerLeft, wp) || wp == VK_LEFT)       g_input.left = false;
+            if (au::vkMatches(kb.steerRight, wp) || wp == VK_RIGHT)     g_input.right = false;
+            if (au::vkMatches(kb.handbrake, wp))                        g_input.handbrake = false;
+            if (au::vkMatches(kb.nos, wp) || (kb.nos == VK_SHIFT && wp == 'N')) g_input.nos = false;
             return 0;
+        }
         case WM_KILLFOCUS:
             g_input.up = g_input.down = g_input.left = g_input.right = false;
             g_input.handbrake = g_input.nos = false;
@@ -213,7 +238,13 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         accum += frameDt;
 
         while (accum >= fixedDt) {
+            game.isFullscreen = g_fullscreen;
             game.update(fixedDt, g_input);
+            if (game.toggleFullscreenRequested) {
+                game.toggleFullscreenRequested = false;
+                toggleFullscreen(hwnd);
+                game.isFullscreen = g_fullscreen;
+            }
             accum -= fixedDt;
         }
         game.render();

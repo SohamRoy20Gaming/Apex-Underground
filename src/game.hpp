@@ -7,6 +7,7 @@
 #include "ui.hpp"
 #include "audio.hpp"
 #include "career.hpp"
+#include "controls.hpp"
 #include <vector>
 #include <string>
 #include <fstream>
@@ -21,10 +22,24 @@ enum class GameState {
     Career,
     TrackSelect,
     Garage,
+    Settings,
     Countdown,
     Racing,
     Paused,
     Results
+};
+
+struct CarCustomV1 {
+    int paintIdx = 0;
+    int neonIdx = 1;
+    int rimColorIdx = 2;
+    int spoilerStyle = 2;
+    int vinylStyle = 1;
+    int bodyKit = 1;
+    int engineLvl = 0;
+    int turboLvl = 0;
+    int tireLvl = 0;
+    int nosLvl = 0;
 };
 
 struct SaveDataV1 {
@@ -33,37 +48,106 @@ struct SaveDataV1 {
     int selectedCar = 0;
     int selectedTrack = 0;
     bool ownedCars[4]{true, false, false, false};
-    CarCustom customs[4]{};
+    CarCustomV1 customs[4]{};
     float bestLaps[3]{0, 0, 0};
 };
 
-struct SaveData {
+struct SaveDataV2 {
     uint32_t magic = 0x41504559u;
     int cash = 2000;
     int selectedCar = 0;
     int selectedTrack = 0;
     bool ownedCars[4]{true, false, false, false};
-    CarCustom customs[4]{};
+    CarCustomV1 customs[4]{};
     float bestLaps[3]{0, 0, 0};
-    // Career Mode progress (NFS Underground ladder)
     int rep = 0;
-    int careerUnlocked = 1;            // 1..12
+    int careerUnlocked = 1;
     bool careerCleared[12]{};
-    int careerBestPlace[12]{};         // 0=unplayed, 1..4
+    int careerBestPlace[12]{};
     int careerBestDrift[12]{};
+};
+
+struct SaveDataV3 {
+    uint32_t magic = 0x4150455Au;
+    int cash = 2000;
+    int selectedCar = 0;
+    int selectedTrack = 0;
+    bool ownedCars[4]{true, false, false, false};
+    CarCustom customs[4]{};
+    float bestLaps[4]{0, 0, 0, 0};
+    int rep = 0;
+    int totalStylePoints = 0;
+    int careerUnlocked = 1;
+    bool careerCleared[15]{};
+    int careerBestPlace[15]{};
+    int careerBestDrift[15]{};
+};
+
+struct SaveDataV4 {
+    uint32_t magic = 0x4150455Bu;
+    int cash = 2000;
+    int selectedCar = 0;
+    int selectedTrack = 0;
+    bool ownedCars[4]{true, false, false, false};
+    CarCustom customs[4]{};
+    float bestLaps[4]{0, 0, 0, 0};
+    int rep = 0;
+    int totalStylePoints = 0;
+    int careerUnlocked = 1;
+    bool careerCleared[15]{};
+    int careerBestPlace[15]{};
+    int careerBestDrift[15]{};
+    float masterVolume = 0.75f;
+    bool musicEnabled = true;
+    bool useMph = false;
+    int defaultCam = 0;
+    bool rainEnabled = true;
+    int bloomQuality = 2;
+    bool motionBlurEnabled = true;
+};
+
+struct SaveData {
+    uint32_t magic = 0x4150455Cu;
+    int cash = 2000;
+    int selectedCar = 0;
+    int selectedTrack = 0;
+    bool ownedCars[4]{true, false, false, false};
+    CarCustom customs[4]{};
+    float bestLaps[4]{0, 0, 0, 0};
+    // Career Mode progress (15-event Olympic City ladder)
+    int rep = 0;
+    int totalStylePoints = 0;
+    int careerUnlocked = 1;            // 1..15
+    bool careerCleared[15]{};
+    int careerBestPlace[15]{};         // 0=unplayed, 1..4
+    int careerBestDrift[15]{};
+    // Persistent Settings (v4)
+    float masterVolume = 0.75f;        // 0.0..1.0
+    bool musicEnabled = true;
+    bool useMph = false;               // false=KM/H, true=MPH
+    int defaultCam = 0;                // 0=Far, 1=Close, 2=Hood
+    bool rainEnabled = true;
+    int bloomQuality = 2;              // 0=Off, 1=Low, 2=High
+    bool motionBlurEnabled = true;
+    // Custom Key Bindings (v5)
+    KeyBindings keys{};
 };
 
 struct InputState {
     bool up = false, down = false, left = false, right = false;
     bool handbrake = false, nos = false;
-    bool enter = false, back = false;
+    bool enter = false, back = false, tabPressed = false;
     bool pausePressed = false, camPressed = false, resetPressed = false, musicPressed = false;
     bool rainPressed = false, garagePressed = false;
+    bool shiftUpPressed = false, shiftDownPressed = false;
     bool upPressed = false, downPressed = false, leftPressed = false, rightPressed = false;
+    int lastPressedVK = 0;
 
     void clearPressed() {
-        enter = back = pausePressed = camPressed = resetPressed = musicPressed = rainPressed = garagePressed = false;
+        enter = back = tabPressed = pausePressed = camPressed = resetPressed = musicPressed = rainPressed = garagePressed = false;
+        shiftUpPressed = shiftDownPressed = false;
         upPressed = downPressed = leftPressed = rightPressed = false;
+        lastPressedVK = 0;
     }
 };
 
@@ -92,8 +176,18 @@ public:
     int careerCursor = 0;
     int trackCursor = 0;
     int garageCursor = 0;
+    int settingsCursor = 0;
+    int controlsCursor = 0;
+    bool settingsFocusRight = false;   // false=General, true=Controls rebind panel
+    bool waitingForKey = false;
     int pauseCursor = 0;
+    bool resetConfirmArmed = false;
+
+    bool isCapturingKey() const { return state == GameState::Settings && waitingForKey; }
+    bool isFullscreen = false;
+    bool toggleFullscreenRequested = false;
     GameState returnStateFromGarage = GameState::Title;
+    GameState returnStateFromSettings = GameState::Title;
 
     // Career race state
     bool inCareer = false;
@@ -128,8 +222,25 @@ public:
         if (!renderer.init(w, h, err)) return false;
         if (!ui.init(err)) return false;
         audio.init();
+        applySettings();
         setupAttractRace(save.selectedTrack);
         return true;
+    }
+
+    void applySettings() {
+        audio.masterVolume.store(clampf(save.masterVolume, 0.0f, 1.0f));
+        audio.musicEnabled.store(save.musicEnabled);
+        rainEnabled = save.rainEnabled;
+        camMode = std::clamp(save.defaultCam, 0, 2);
+        renderer.bloomScale = (save.bloomQuality == 0) ? 0.0f : (save.bloomQuality == 1 ? 0.45f : 1.0f);
+        renderer.motionBlurEnabled = save.motionBlurEnabled;
+    }
+
+    float displaySpeed(float kmh) const {
+        return save.useMph ? (kmh * 0.621371f) : kmh;
+    }
+    const char* speedUnit() const {
+        return save.useMph ? "MPH" : "KM/H";
     }
 
     void shutdown() {
@@ -149,12 +260,13 @@ public:
         screenShake = std::max(0.0f, screenShake - dt * 3.5f);
 
         if (in.musicPressed) {
-            bool en = !audio.musicEnabled.load();
-            audio.musicEnabled.store(en);
-            showToast(en ? "MUSIC: ON" : "MUSIC: OFF");
+            save.musicEnabled = !save.musicEnabled;
+            audio.musicEnabled.store(save.musicEnabled);
+            showToast(save.musicEnabled ? "MUSIC: ON" : "MUSIC: OFF");
         }
         if (in.rainPressed) {
-            rainEnabled = !rainEnabled;
+            save.rainEnabled = !save.rainEnabled;
+            rainEnabled = save.rainEnabled;
             showToast(rainEnabled ? "RAIN: ON" : "RAIN: OFF");
         }
 
@@ -163,6 +275,7 @@ public:
             case GameState::Career:      updateCareer(dt, in); break;
             case GameState::TrackSelect: updateTrackSelect(dt, in); break;
             case GameState::Garage:      updateGarage(dt, in); break;
+            case GameState::Settings:    updateSettings(dt, in); break;
             case GameState::Countdown:   updateCountdown(dt, in); break;
             case GameState::Racing:      updateRacing(dt, in); break;
             case GameState::Paused:      updatePaused(dt, in); break;
@@ -205,6 +318,7 @@ public:
             case GameState::Career:      drawCareerUI(); break;
             case GameState::TrackSelect: drawTrackSelectUI(); break;
             case GameState::Garage:      drawGarageUI(); break;
+            case GameState::Settings:    drawSettingsUI(); break;
             case GameState::Countdown:   drawRaceHUD(); drawCountdownUI(); break;
             case GameState::Racing:      drawRaceHUD(); break;
             case GameState::Paused:      drawRaceHUD(); drawPausedUI(); break;
@@ -247,6 +361,15 @@ private:
         return "$" + out;
     }
 
+    bool isDragRace() const {
+        if (track.isDragStrip) return true;
+        return inCareer && getCareerEvents()[activeCareerEvent].type == EventType::Drag;
+    }
+
+    bool isDriftRace() const {
+        return inCareer && getCareerEvents()[activeCareerEvent].type == EventType::Drift;
+    }
+
     void setupAttractRace(int trackIdx) {
         track.build(trackIdx);
         renderer.clearEffects();
@@ -286,12 +409,25 @@ private:
             cars[i].meshes.build(cars[i].specIdx, cars[i].custom);
         }
 
-        // Grid formation just behind start line
-        float gridS[4] = {track.totalLength - 18.0f, track.totalLength - 18.0f, track.totalLength - 10.0f, track.totalLength - 10.0f};
-        float gridLane[4] = {-3.2f, 3.2f, -3.2f, 3.2f};
-        for (int i = 0; i < 4; ++i) {
-            cars[i].resetAt(track, gridS[i], gridLane[i]);
-            hasPrevTire[i] = false;
+        // Grid formation just behind start line (or 4-lane drag lineup!)
+        if (track.isDragStrip) {
+            float lanes[4] = {-4.5f, -1.5f, 1.5f, 4.5f};
+            for (int i = 0; i < 4; ++i) {
+                cars[i].resetAt(track, 40.0f, lanes[i]);
+                cars[i].pos = {lanes[i], 0.02f, 0.0f};
+                cars[i].yaw = 0.0f;
+                cars[i].lateralOffset = lanes[i];
+                cars[i].trackS = 0.0f;
+                cars[i].totalProgress = 0.0f;
+                hasPrevTire[i] = false;
+            }
+        } else {
+            float gridS[4] = {track.totalLength - 18.0f, track.totalLength - 18.0f, track.totalLength - 10.0f, track.totalLength - 10.0f};
+            float gridLane[4] = {-3.2f, 3.2f, -3.2f, 3.2f};
+            for (int i = 0; i < 4; ++i) {
+                cars[i].resetAt(track, gridS[i], gridLane[i]);
+                hasPrevTire[i] = false;
+            }
         }
         camFov = 62.0f;
         audio.inRace.store(false);
@@ -378,11 +514,24 @@ private:
             cars[i].meshes.build(cars[i].specIdx, cars[i].custom);
         }
 
-        float gridS[4] = {track.totalLength - 18.0f, track.totalLength - 18.0f, track.totalLength - 10.0f, track.totalLength - 10.0f};
-        float gridLane[4] = {-3.2f, 3.2f, -3.2f, 3.2f};
-        for (int i = 0; i < totalCars; ++i) {
-            cars[i].resetAt(track, gridS[i], gridLane[i]);
-            hasPrevTire[i] = false;
+        if (track.isDragStrip) {
+            float lanes[4] = {-4.5f, -1.5f, 1.5f, 4.5f};
+            for (int i = 0; i < totalCars; ++i) {
+                cars[i].resetAt(track, 40.0f, lanes[i]);
+                cars[i].pos = {lanes[i], 0.02f, 0.0f};
+                cars[i].yaw = 0.0f;
+                cars[i].lateralOffset = lanes[i];
+                cars[i].trackS = 0.0f;
+                cars[i].totalProgress = 0.0f;
+                hasPrevTire[i] = false;
+            }
+        } else {
+            float gridS[4] = {track.totalLength - 18.0f, track.totalLength - 18.0f, track.totalLength - 10.0f, track.totalLength - 10.0f};
+            float gridLane[4] = {-3.2f, 3.2f, -3.2f, 3.2f};
+            for (int i = 0; i < totalCars; ++i) {
+                cars[i].resetAt(track, gridS[i], gridLane[i]);
+                hasPrevTire[i] = false;
+            }
         }
         camFov = 62.0f;
         state = GameState::Countdown;
@@ -396,6 +545,8 @@ private:
             showToast("VS " + ev.rivalName + " - " + ev.title);
         } else if (ev.type == EventType::Drift) {
             showToast("TARGET: " + std::to_string(ev.driftTarget) + " DRIFT PTS");
+        } else if (ev.type == EventType::Drag) {
+            showToast("MANUAL SHIFT: [E] OR [SPACE]  |  REV AT LAUNCH!");
         } else if (ev.type == EventType::Knockout) {
             showToast("LAP KNOCKOUT - DON'T BE LAST!");
         }
@@ -417,8 +568,8 @@ private:
             camFov = dampf(camFov, 56.0f, 3.0f, dt);
         }
 
-        if (in.upPressed)   { titleCursor = (titleCursor + 4) % 5; audio.triggerClick(); }
-        if (in.downPressed) { titleCursor = (titleCursor + 1) % 5; audio.triggerClick(); }
+        if (in.upPressed)   { titleCursor = (titleCursor + 5) % 6; audio.triggerClick(); }
+        if (in.downPressed) { titleCursor = (titleCursor + 1) % 6; audio.triggerClick(); }
         if (in.enter) {
             audio.triggerClick();
             if (titleCursor == 0) {
@@ -433,9 +584,169 @@ private:
                 garageCursor = 0;
                 returnStateFromGarage = GameState::Title;
                 state = GameState::Garage;
+            } else if (titleCursor == 4) {
+                settingsCursor = 0;
+                resetConfirmArmed = false;
+                returnStateFromSettings = GameState::Title;
+                state = GameState::Settings;
             } else {
                 PostQuitMessage(0);
             }
+        }
+    }
+
+    void updateSettings(float dt, InputState& in) {
+        if (returnStateFromSettings == GameState::Title) {
+            titleOrbit += dt * 0.16f;
+            stepAICars(dt, true);
+            if (!cars.empty()) {
+                const auto& c = cars[0];
+                Vec3 goalPos = c.pos + Vec3{std::sin(c.yaw + 2.4f + titleOrbit * 0.2f) * 14.0f, 4.6f,
+                                            std::cos(c.yaw + 2.4f + titleOrbit * 0.2f) * 14.0f};
+                camPos = damp(camPos, goalPos, 2.5f, dt);
+                camTarget = damp(camTarget, c.pos + Vec3{0, 1.0f, 0}, 4.5f, dt);
+            }
+        }
+
+        // Key-capture mode for interactive rebinding!
+        if (waitingForKey) {
+            if (in.back) {
+                waitingForKey = false;
+                audio.triggerClick();
+                showToast("REBIND CANCELLED");
+            } else if (in.lastPressedVK != 0) {
+                int vk = in.lastPressedVK;
+                if (vk == VK_RETURN || vk == VK_ESCAPE || vk == VK_F11) {
+                    showToast("KEY RESERVED - PICK ANOTHER");
+                } else {
+                    save.keys.assignWithSwap(controlsCursor, vk);
+                    saveToDisk();
+                    waitingForKey = false;
+                    audio.triggerCash();
+                    showToast(std::string(KeyBindings::actionLabel(controlsCursor)) + " -> " + keyCodeName(vk));
+                }
+            }
+            return;
+        }
+
+        // TAB switches between GENERAL (left) and CONTROLS / KEY BINDS (right)!
+        if (in.tabPressed) {
+            settingsFocusRight = !settingsFocusRight;
+            resetConfirmArmed = false;
+            audio.triggerClick();
+        }
+
+        if (settingsFocusRight) {
+            const int CTRL_ITEMS = KeyBindings::COUNT + 1; // 12 actions + RESET CONTROLS
+            if (in.upPressed)   { controlsCursor = (controlsCursor + CTRL_ITEMS - 1) % CTRL_ITEMS; audio.triggerClick(); }
+            if (in.downPressed) { controlsCursor = (controlsCursor + 1) % CTRL_ITEMS; audio.triggerClick(); }
+            if (in.leftPressed) { settingsFocusRight = false; audio.triggerClick(); }
+            if (in.enter) {
+                if (controlsCursor < KeyBindings::COUNT) {
+                    waitingForKey = true;
+                    audio.triggerClick();
+                    showToast(std::string("PRESS NEW KEY FOR ") + KeyBindings::actionLabel(controlsCursor));
+                } else {
+                    save.keys.resetDefaults();
+                    saveToDisk();
+                    audio.triggerCash();
+                    showToast("CONTROLS RESET TO DEFAULT");
+                }
+            }
+            if (in.back) {
+                settingsFocusRight = false;
+                resetConfirmArmed = false;
+                saveToDisk();
+                audio.triggerClick();
+                state = returnStateFromSettings;
+            }
+            return;
+        }
+
+        const int ITEMS = 9;
+        if (in.upPressed)   { settingsCursor = (settingsCursor + ITEMS - 1) % ITEMS; resetConfirmArmed = false; audio.triggerClick(); }
+        if (in.downPressed) { settingsCursor = (settingsCursor + 1) % ITEMS; resetConfirmArmed = false; audio.triggerClick(); }
+
+        int dir = (in.rightPressed ? 1 : (in.leftPressed ? -1 : 0));
+        if (dir != 0 || in.enter) {
+            switch (settingsCursor) {
+                case 0: // Master Volume (0%..100%)
+                    if (dir != 0) {
+                        save.masterVolume = clampf(std::round((save.masterVolume + dir * 0.10f) * 10.0f) / 10.0f, 0.0f, 1.0f);
+                        audio.masterVolume.store(save.masterVolume);
+                        audio.triggerClick();
+                    }
+                    break;
+                case 1: // Music
+                    save.musicEnabled = !save.musicEnabled;
+                    audio.musicEnabled.store(save.musicEnabled);
+                    audio.triggerClick();
+                    break;
+                case 2: // Speed Units (KM/H / MPH)
+                    save.useMph = !save.useMph;
+                    audio.triggerClick();
+                    break;
+                case 3: // Default Camera
+                    if (dir != 0) save.defaultCam = (save.defaultCam + 3 + dir) % 3;
+                    else save.defaultCam = (save.defaultCam + 1) % 3;
+                    camMode = save.defaultCam;
+                    audio.triggerClick();
+                    break;
+                case 4: // Rain
+                    save.rainEnabled = !save.rainEnabled;
+                    rainEnabled = save.rainEnabled;
+                    audio.triggerClick();
+                    break;
+                case 5: // Bloom Quality (Off / Low / High)
+                    if (dir != 0) save.bloomQuality = (save.bloomQuality + 3 + dir) % 3;
+                    else save.bloomQuality = (save.bloomQuality + 1) % 3;
+                    renderer.bloomScale = (save.bloomQuality == 0) ? 0.0f : (save.bloomQuality == 1 ? 0.45f : 1.0f);
+                    audio.triggerClick();
+                    break;
+                case 6: // Motion Blur
+                    save.motionBlurEnabled = !save.motionBlurEnabled;
+                    renderer.motionBlurEnabled = save.motionBlurEnabled;
+                    audio.triggerClick();
+                    break;
+                case 7: // Fullscreen toggle
+                    toggleFullscreenRequested = true;
+                    audio.triggerClick();
+                    break;
+                case 8: // Reset Save Data (double-tap Enter to confirm)
+                    if (in.enter) {
+                        if (!resetConfirmArmed) {
+                            resetConfirmArmed = true;
+                            showToast("PRESS ENTER AGAIN TO RESET SAVE");
+                            audio.triggerClick();
+                        } else {
+                            SaveData fresh;
+                            fresh.masterVolume = save.masterVolume;
+                            fresh.musicEnabled = save.musicEnabled;
+                            fresh.useMph = save.useMph;
+                            fresh.defaultCam = save.defaultCam;
+                            fresh.rainEnabled = save.rainEnabled;
+                            fresh.bloomQuality = save.bloomQuality;
+                            fresh.motionBlurEnabled = save.motionBlurEnabled;
+                            fresh.keys = save.keys;
+                            save = fresh;
+                            saveToDisk();
+                            if (returnStateFromSettings == GameState::Title) {
+                                setupAttractRace(0);
+                            }
+                            resetConfirmArmed = false;
+                            audio.triggerCash();
+                            showToast("SAVE DATA RESET");
+                        }
+                    }
+                    break;
+            }
+        }
+
+        if (in.back) {
+            resetConfirmArmed = false;
+            saveToDisk();
+            audio.triggerClick();
+            state = returnStateFromSettings;
         }
     }
 
@@ -510,7 +821,7 @@ private:
         camFov = dampf(camFov, 44.0f, 4.0f, dt);
         audio.inRace.store(false);
 
-        const int ITEMS = 11;
+        const int ITEMS = 12;
         if (in.upPressed)   { garageCursor = (garageCursor + ITEMS - 1) % ITEMS; audio.triggerClick(); }
         if (in.downPressed) { garageCursor = (garageCursor + 1) % ITEMS; audio.triggerClick(); }
 
@@ -573,10 +884,15 @@ private:
                         cu.bodyKit = 1 - cu.bodyKit;
                         rebuild = true; audio.triggerClick();
                     } break;
-                case 7: tryUpgrade(cu.engineLvl, "ENGINE", 800, in.enter); break;
-                case 8: tryUpgrade(cu.turboLvl,  "TURBO",  950, in.enter); rebuild = true; break;
-                case 9: tryUpgrade(cu.tireLvl,   "TIRES",  750, in.enter); break;
-                case 10: tryUpgrade(cu.nosLvl,   "NITROUS",850, in.enter); break;
+                case 7: // Roof Scoop (classic NFS Underground!)
+                    if (dir != 0 && save.ownedCars[ci]) {
+                        cu.roofScoop = 1 - cu.roofScoop;
+                        rebuild = true; audio.triggerClick();
+                    } break;
+                case 8:  tryUpgrade(cu.engineLvl, "ENGINE",  800, in.enter); break;
+                case 9:  tryUpgrade(cu.turboLvl,  "TURBO",   950, in.enter); rebuild = true; break;
+                case 10: tryUpgrade(cu.tireLvl,   "TIRES",   750, in.enter); break;
+                case 11: tryUpgrade(cu.nosLvl,    "NITROUS", 850, in.enter); break;
             }
             cars[0].custom = save.customs[save.selectedCar];
             if (rebuild) cars[0].meshes.build(cars[0].specIdx, cars[0].custom);
@@ -619,7 +935,11 @@ private:
             audio.triggerBeep(cInt == 0);
         }
         for (auto& c : cars) {
-            c.stepPhysics(dt, c.isPlayer && in.up ? 1.0f : 0.3f, 0.0f, 0.0f, false, false, track, false);
+            if (isDragRace()) {
+                c.stepDragPhysics(dt, c.isPlayer && in.up ? 1.0f : 0.4f, 0.0f, false, false, false, track, false, track.dragFinishDist);
+            } else {
+                c.stepPhysics(dt, c.isPlayer && in.up ? 1.0f : 0.3f, 0.0f, 0.0f, false, false, track, false);
+            }
         }
         updateChaseCamera(dt);
         audio.engineRpm.store(cars[0].rpm);
@@ -628,6 +948,14 @@ private:
         audio.nosActive.store(0.0f);
 
         if (countdownTimer <= 0.0f) {
+            if (isDragRace() && cars[0].rpm >= 0.62f && cars[0].rpm <= 0.90f) {
+                cars[0].speed = 7.5f; // crisp NFSU Head Start launch!
+                cars[0].stylePoints += 100.0f;
+                cars[0].shiftCallout = "HEAD START! +100";
+                cars[0].shiftCalloutCol = {1.0f, 0.86f, 0.20f, 1.0f};
+                cars[0].shiftCalloutTimer = 1.4f;
+                audio.triggerBov(0.85f);
+            }
             state = GameState::Racing;
         }
         if (in.pausePressed) { state = GameState::Paused; pauseCursor = 0; audio.paused.store(true); }
@@ -636,26 +964,41 @@ private:
     void updateRacing(float dt, InputState& in) {
         if (in.pausePressed) { state = GameState::Paused; pauseCursor = 0; audio.paused.store(true); return; }
         if (in.camPressed) { camMode = (camMode + 1) % 3; audio.triggerClick(); }
-        if (in.resetPressed) {
+        if (in.resetPressed && !isDragRace()) {
             cars[0].resetAt(track, cars[0].trackS, 0.0f);
             showToast("CAR RESET");
         }
 
         raceTime += dt;
 
-        // Player car physics
+        // Player car physics (Drag manual-shift vs full Circuit/Drift/Sprint/Knockout!)
         float steerIn = (in.left ? 1.0f : 0.0f) - (in.right ? 1.0f : 0.0f);
-        // Drafting / slipstream check
-        float draft = 0.0f;
-        for (size_t i = 1; i < cars.size(); ++i) {
-            Vec3 toAI = cars[i].pos - cars[0].pos;
-            float d = toAI.len();
-            if (d > 4.0f && d < 24.0f && toAI.normalized().dot(cars[0].forward()) > 0.90f) {
-                draft = std::max(draft, 1.0f - (d - 4.0f) / 20.0f);
+        CarState::Events ev{};
+        if (isDragRace()) {
+            ev = cars[0].stepDragPhysics(dt, in.up ? 1.0f : 0.0f, -steerIn,
+                                         in.shiftUpPressed, in.shiftDownPressed, in.nos, track, true, track.dragFinishDist);
+            // AI drag rivals (auto-shift near redline with realistic skill variation)
+            for (size_t i = 1; i < cars.size(); ++i) {
+                auto& ai = cars[i];
+                float targetShift = clampf(0.76f + ai.aiSkill * 0.14f, 0.78f, 0.91f);
+                bool aiShift = (ai.rpm >= targetShift && ai.gear < 6 && ai.shiftTimer <= 0.0f);
+                bool aiNos = (ai.gear >= 3 && ai.nos > 0.2f);
+                ai.stepDragPhysics(dt, 1.0f, 0.0f, aiShift, false, aiNos, track, true, track.dragFinishDist);
             }
+        } else {
+            // Drafting / slipstream check
+            float draft = 0.0f;
+            for (size_t i = 1; i < cars.size(); ++i) {
+                Vec3 toAI = cars[i].pos - cars[0].pos;
+                float d = toAI.len();
+                if (d > 4.0f && d < 24.0f && toAI.normalized().dot(cars[0].forward()) > 0.90f) {
+                    draft = std::max(draft, 1.0f - (d - 4.0f) / 20.0f);
+                }
+            }
+            ev = cars[0].stepPhysics(dt, in.up ? 1.0f : 0.0f, in.down ? 1.0f : 0.0f,
+                                     steerIn, in.handbrake, in.nos, track, true, draft);
+            stepAICars(dt, false);
         }
-        auto ev = cars[0].stepPhysics(dt, in.up ? 1.0f : 0.0f, in.down ? 1.0f : 0.0f,
-                                      steerIn, in.handbrake, in.nos, track, true, draft);
         if (ev.shifted) audio.triggerBov(0.65f + cars[0].turboSpool * 0.35f);
         if (ev.wallHit) {
             audio.triggerImpact(ev.wallHitForce);
@@ -666,9 +1009,6 @@ private:
             audio.triggerLap();
             showToast("LAP " + std::to_string(cars[0].lap) + " / " + std::to_string(track.theme.laps));
         }
-
-        // AI opponents
-        stepAICars(dt, false);
 
         // Car-to-car elastic bump collisions
         resolveCarCollisions();
@@ -795,12 +1135,13 @@ private:
                     save.careerUnlocked = ev.id + 2;
                     resultsUnlockedNext = true;
                 }
-                // Check Tier clear bonus (events 3, 7, 11)
-                if (firstClear && (ev.id == 3 || ev.id == 7 || ev.id == 11)) {
+                // Check Tier clear bonus (boss events: 4, 9, 14)
+                if (firstClear && (ev.id == 4 || ev.id == 9 || ev.id == 14)) {
                     resultsTierBonus = true;
-                    resultsTierCash = (ev.id == 3) ? 1500 : (ev.id == 7 ? 3000 : 5000);
+                    resultsTierCash = (ev.id == 4) ? 2000 : (ev.id == 9 ? 3500 : 6000);
                 }
             }
+            save.totalStylePoints += int(p.stylePoints);
             save.cash += resultsCashEarned + resultsDriftBonus + resultsStyleBonus + resultsTierCash;
         } else {
             static const float placeMult[5] = {1.0f, 1.0f, 0.65f, 0.40f, 0.25f};
@@ -819,17 +1160,25 @@ private:
     }
 
     void updatePaused(float dt, InputState& in) {
-        if (in.upPressed)   { pauseCursor = (pauseCursor + 2) % 3; audio.triggerClick(); }
-        if (in.downPressed) { pauseCursor = (pauseCursor + 1) % 3; audio.triggerClick(); }
+        if (in.upPressed)   { pauseCursor = (pauseCursor + 3) % 4; audio.triggerClick(); }
+        if (in.downPressed) { pauseCursor = (pauseCursor + 1) % 4; audio.triggerClick(); }
         if (in.pausePressed || in.back) { state = GameState::Racing; audio.paused.store(false); audio.triggerClick(); }
         if (in.enter) {
             audio.triggerClick();
-            audio.paused.store(false);
-            if (pauseCursor == 0) state = GameState::Racing;
-            else if (pauseCursor == 1) {
+            if (pauseCursor == 0) {
+                audio.paused.store(false);
+                state = GameState::Racing;
+            } else if (pauseCursor == 1) {
+                settingsCursor = 0;
+                resetConfirmArmed = false;
+                returnStateFromSettings = GameState::Paused;
+                state = GameState::Settings;
+            } else if (pauseCursor == 2) {
+                audio.paused.store(false);
                 if (inCareer) startCareerEvent(activeCareerEvent);
                 else startRace(save.selectedTrack);
             } else {
+                audio.paused.store(false);
                 setupAttractRace(save.selectedTrack);
                 state = inCareer ? GameState::Career : GameState::Title;
             }
@@ -878,6 +1227,15 @@ private:
     }
 
     void stepAICars(float dt, bool includePlayer) {
+        if (track.isDragStrip && includePlayer) {
+            for (auto& c : cars) {
+                c.pos.z += 28.0f * dt;
+                c.wheelSpin += 28.0f * dt / 0.34f;
+                c.rpm = 0.72f;
+                if (c.pos.z > 820.0f) c.pos.z = 0.0f;
+            }
+            return;
+        }
         size_t startIdx = includePlayer ? 0 : 1;
         for (size_t i = startIdx; i < cars.size(); ++i) {
             auto& ai = cars[i];
@@ -954,8 +1312,14 @@ private:
     void updateStandings() {
         std::vector<int> order(cars.size());
         for (size_t i = 0; i < cars.size(); ++i) order[i] = (int)i;
+        bool driftMode = isDriftRace();
         std::sort(order.begin(), order.end(), [&](int a, int b) {
             if (cars[a].eliminated != cars[b].eliminated) return !cars[a].eliminated;
+            if (driftMode) {
+                float sa = cars[a].driftTotalScore + cars[a].driftComboScore;
+                float sb = cars[b].driftTotalScore + cars[b].driftComboScore;
+                return sa > sb;
+            }
             return cars[a].totalProgress > cars[b].totalProgress;
         });
         for (size_t rank = 0; rank < order.size(); ++rank) {
@@ -1041,15 +1405,15 @@ private:
         ui.text("UNDERGROUND", lx + 4.0f * s, 152.0f * s, 0.98f * s, {0.0f, 0.92f, 1.0f, 1.0f});
         ui.rect(lx + 4.0f * s, 204.0f * s, 290.0f * s, 4.0f * s, {1.0f, 0.18f, 0.68f, 1.0f}, -0.25f);
 
-        static const char* items[5] = {"CAREER MODE", "QUICK RACE", "TRACK SELECT", "GARAGE & TUNING", "EXIT"};
-        for (int i = 0; i < 5; ++i) {
+        static const char* items[6] = {"CAREER MODE", "QUICK RACE", "TRACK SELECT", "GARAGE & TUNING", "SETTINGS", "EXIT"};
+        for (int i = 0; i < 6; ++i) {
             bool sel = (i == titleCursor);
-            float y = 236.0f * s + i * 50.0f * s;
+            float y = 230.0f * s + i * 44.0f * s;
             if (sel) {
-                ui.rect(lx - 8.0f * s, y, 326.0f * s, 40.0f * s, {0.0f, 0.85f, 1.0f, 0.24f}, -0.20f);
-                ui.rect(lx - 8.0f * s, y, 7.0f * s, 40.0f * s, {1.0f, 0.18f, 0.68f, 1.0f}, -0.20f);
+                ui.rect(lx - 8.0f * s, y, 326.0f * s, 36.0f * s, {0.0f, 0.85f, 1.0f, 0.24f}, -0.20f);
+                ui.rect(lx - 8.0f * s, y, 7.0f * s, 36.0f * s, {1.0f, 0.18f, 0.68f, 1.0f}, -0.20f);
             }
-            ui.text(items[i], sel ? lx + 20.0f * s : lx + 8.0f * s, y + 5.0f * s, 0.62f * s,
+            ui.text(items[i], sel ? lx + 20.0f * s : lx + 8.0f * s, y + 4.0f * s, 0.56f * s,
                     sel ? Vec4{1.0f, 1.0f, 1.0f, 1.0f} : Vec4{0.72f, 0.78f, 0.88f, 0.90f});
         }
 
@@ -1087,50 +1451,48 @@ private:
 
         ui.textRight(fmtCash(save.cash), W - 42.0f * s, 24.0f * s, 0.78f * s, {0.35f, 1.0f, 0.55f, 1.0f});
 
-        // Left: 12-Event Underground Ladder
+        // Left: 15-Event Underground Ladder (3 Tiers of 5 events)
         float lx = 38.0f * s, ly = 104.0f * s, lw = std::min(W * 0.54f, 680.0f * s);
         float lh = H - 156.0f * s;
         ui.rect(lx, ly, lw, lh, {0.02f, 0.03f, 0.075f, 0.86f});
         ui.rect(lx, ly, 4.0f * s, lh, {0.0f, 0.90f, 1.0f, 0.9f});
 
-        float rowH = (lh - 20.0f * s) / 12.0f;
+        float rowH = (lh - 16.0f * s) / float(events.size());
         for (int i = 0; i < (int)events.size(); ++i) {
             const auto& e = events[i];
             bool unlocked = (i < save.careerUnlocked);
             bool cleared = save.careerCleared[i];
             bool sel = (i == careerCursor);
-            float y = ly + 10.0f * s + i * rowH;
+            float y = ly + 8.0f * s + i * rowH;
 
             if (sel) {
-                ui.rect(lx + 8.0f * s, y + 1.0f * s, lw - 16.0f * s, rowH - 3.0f * s,
+                ui.rect(lx + 8.0f * s, y + 1.0f * s, lw - 16.0f * s, rowH - 2.0f * s,
                         unlocked ? Vec4{0.0f, 0.85f, 1.0f, 0.25f} : Vec4{0.55f, 0.58f, 0.65f, 0.18f}, -0.10f);
-            } else if (e.tier == 2 && i == 4) {
-                ui.rect(lx + 10.0f * s, y, lw - 20.0f * s, 1.5f * s, {1, 1, 1, 0.16f});
-            } else if (e.tier == 3 && i == 8) {
-                ui.rect(lx + 10.0f * s, y, lw - 20.0f * s, 1.5f * s, {1, 1, 1, 0.16f});
+            } else if (i == 5 || i == 10) {
+                ui.rect(lx + 10.0f * s, y, lw - 20.0f * s, 1.5f * s, {1, 1, 1, 0.18f});
             }
 
             char numBuf[8];
             std::snprintf(numBuf, sizeof(numBuf), "%02d", i + 1);
             Vec4 tc = unlocked ? (sel ? Vec4{1, 1, 1, 1} : Vec4{0.84f, 0.88f, 0.96f, 0.95f})
                                : Vec4{0.44f, 0.48f, 0.56f, 0.72f};
-            ui.text(numBuf, lx + 18.0f * s, y + rowH * 0.26f, 0.42f * s,
+            ui.text(numBuf, lx + 18.0f * s, y + rowH * 0.22f, 0.36f * s,
                     cleared ? Vec4{0.32f, 1.0f, 0.55f, 1.0f} : (unlocked ? Vec4{0.0f, 0.90f, 1.0f, 1.0f} : tc));
-            ui.text(e.title, lx + 56.0f * s, y + rowH * 0.26f, 0.41f * s, tc);
+            ui.text(e.title, lx + 52.0f * s, y + rowH * 0.22f, 0.36f * s, tc);
 
             // Event type pill
             Vec4 pillCol = unlocked ? eventTypeColor(e.type) : Vec4{0.4f, 0.42f, 0.48f, 0.5f};
-            float bx = lx + lw - 235.0f * s;
-            float pillY = y + rowH * 0.22f;
-            float pillH = rowH * 0.56f;
-            ui.rect(bx, pillY, 108.0f * s, pillH, {pillCol.x, pillCol.y, pillCol.z, 0.22f}, -0.15f);
-            ui.textCentered(eventTypeName(e.type), bx + 54.0f * s, pillY + pillH * 0.22f, 0.30f * s, pillCol);
+            float bx = lx + lw - 224.0f * s;
+            float pillY = y + rowH * 0.18f;
+            float pillH = rowH * 0.64f;
+            ui.rect(bx, pillY, 106.0f * s, pillH, {pillCol.x, pillCol.y, pillCol.z, 0.22f}, -0.15f);
+            ui.textCentered(eventTypeName(e.type), bx + 53.0f * s, pillY + pillH * 0.20f, 0.27f * s, pillCol);
 
             // Status tag
             const char* status = cleared ? "CLEARED" : (unlocked ? (i == save.careerUnlocked - 1 ? "NEXT" : "OPEN") : "LOCKED");
             Vec4 stCol = cleared ? Vec4{0.32f, 1.0f, 0.55f, 1.0f}
                        : (unlocked ? Vec4{1.0f, 0.86f, 0.22f, 1.0f} : Vec4{0.48f, 0.50f, 0.58f, 0.75f});
-            ui.textRight(status, lx + lw - 18.0f * s, y + rowH * 0.28f, 0.34f * s, stCol);
+            ui.textRight(status, lx + lw - 16.0f * s, y + rowH * 0.24f, 0.30f * s, stCol);
         }
 
         // Right: Selected Event Briefing & Car Style Card
@@ -1241,7 +1603,7 @@ private:
             return lvl >= 3 ? "MAX" : ("LVL " + std::to_string(lvl) + "  (" + fmtCash(base * (lvl + 1)) + ")");
         };
 
-        std::string vals[11] = {
+        std::string vals[12] = {
             sp.name + (owned ? "" : " [" + fmtCash(sp.price) + "]"),
             "STYLE #" + std::to_string(cu.paintIdx + 1),
             neonNames[cu.neonIdx % 8],
@@ -1249,22 +1611,23 @@ private:
             spoilerNames[cu.spoilerStyle % 4],
             vinylNames[cu.vinylStyle % 4],
             cu.bodyKit ? "WIDEBODY" : "STREET",
+            cu.roofScoop ? "INSTALLED" : "NONE",
             upgLabel(cu.engineLvl, 800),
             upgLabel(cu.turboLvl, 950),
             upgLabel(cu.tireLvl, 750),
             upgLabel(cu.nosLvl, 850)
         };
-        static const char* labels[11] = {
-            "CAR", "PAINT", "NEON", "RIMS", "SPOILER", "VINYL", "BODY KIT",
+        static const char* labels[12] = {
+            "CAR", "PAINT", "NEON", "RIMS", "SPOILER", "VINYL", "BODY KIT", "ROOF SCOOP",
             "ENGINE", "TURBO", "TIRES", "NITROUS"
         };
 
-        for (int i = 0; i < 11; ++i) {
+        for (int i = 0; i < 12; ++i) {
             bool sel = (i == garageCursor);
-            float y = py + 16.0f + i * 44.0f;
-            if (sel) ui.rect(px + 8, y, pw - 16, 38, {0.0f, 0.85f, 1.0f, 0.25f}, -0.10f);
-            ui.text(labels[i], px + 22, y + 6, 0.44f, sel ? Vec4{0.0f, 0.95f, 1.0f, 1.0f} : Vec4{0.68f, 0.74f, 0.84f, 0.9f});
-            ui.textRight(vals[i], px + pw - 20, y + 6, 0.44f,
+            float y = py + 12.0f + i * 40.5f;
+            if (sel) ui.rect(px + 8, y, pw - 16, 35, {0.0f, 0.85f, 1.0f, 0.25f}, -0.10f);
+            ui.text(labels[i], px + 22, y + 6, 0.41f, sel ? Vec4{0.0f, 0.95f, 1.0f, 1.0f} : Vec4{0.68f, 0.74f, 0.84f, 0.9f});
+            ui.textRight(vals[i], px + pw - 20, y + 6, 0.41f,
                          (!owned && i > 0) ? Vec4{0.45f, 0.48f, 0.55f, 0.8f} : Vec4{1, 1, 1, 1});
         }
 
@@ -1298,60 +1661,104 @@ private:
 
     void drawRaceHUD() {
         if (cars.empty()) return;
+        if (isDragRace()) { drawDragHUD(); return; }
         const auto& p = cars[0];
         float W = float(renderer.width), H = float(renderer.height);
+        bool driftMode = isDriftRace();
+        bool koMode = inCareer && getCareerEvents()[activeCareerEvent].type == EventType::Knockout;
+        int activeField = koMode ? aliveCount : (int)cars.size();
 
-        // Top-left: Position & Lap
-        int activeField = inCareer && getCareerEvents()[activeCareerEvent].type == EventType::Knockout
-                        ? aliveCount : (int)cars.size();
-        ui.rect(28, 22, 236, 92, {0.02f, 0.03f, 0.08f, 0.68f}, -0.15f);
-        ui.rect(28, 22, 6, 92, inCareer ? eventTypeColor(getCareerEvents()[activeCareerEvent].type) : Vec4{0.0f, 0.92f, 1.0f, 1.0f}, -0.15f);
-        ui.text(std::to_string(p.place), 46, 22, 1.48f, p.place == 1 ? Vec4{1.0f, 0.86f, 0.20f, 1.0f} : Vec4{1, 1, 1, 1});
-        ui.text("/ " + std::to_string(std::max(1, activeField)), 94, 56, 0.60f, {0.72f, 0.80f, 0.92f, 0.9f});
-        ui.text("LAP " + std::to_string(std::min(p.lap, track.theme.laps)) + "/" + std::to_string(track.theme.laps),
-                148, 30, 0.54f, {0.0f, 0.92f, 1.0f, 1.0f});
-        ui.text(fmtTime(raceTime), 146, 66, 0.46f, {0.92f, 0.95f, 1.0f, 0.95f});
+        // Early-2000s icy-teal translucent tuner panel styling (NFS: Underground 2003!)
+        Vec4 panelBg{0.02f, 0.06f, 0.11f, 0.68f};
+        Vec4 teal{0.18f, 0.90f, 1.0f, 1.0f};
 
-        // Career Event Objective Widget (Drift Target Bar / KO Warning / Boss Duel tag)
-        if (inCareer) {
+        // --- TOP-LEFT ---
+        if (driftMode) {
             const auto& ev = getCareerEvents()[activeCareerEvent];
-            if (ev.type == EventType::Drift) {
-                int curDrift = int(p.driftTotalScore + p.driftComboScore);
-                float dFrac = clampf(float(curDrift) / std::max(1, ev.driftTarget), 0.0f, 1.0f);
-                float bx = W * 0.5f - 180.0f;
-                ui.rect(bx, 22, 360, 50, {0.03f, 0.02f, 0.08f, 0.76f}, -0.15f);
-                ui.rect(bx + 12, 54, 336, 10, {1, 1, 1, 0.14f}, -0.15f);
-                ui.rect(bx + 12, 54, 336 * dFrac, 10, dFrac >= 1.0f ? Vec4{0.32f, 1.0f, 0.55f, 1.0f} : Vec4{1.0f, 0.22f, 0.72f, 1.0f}, -0.15f);
-                char dbuf[64];
-                std::snprintf(dbuf, sizeof(dbuf), "DRIFT %d / %d", curDrift, ev.driftTarget);
-                ui.textCentered(dbuf, W * 0.5f, 24, 0.44f, dFrac >= 1.0f ? Vec4{0.32f, 1.0f, 0.55f, 1.0f} : Vec4{1, 1, 1, 1});
-            } else if (ev.type == EventType::Knockout) {
+            int totalD = int(p.driftTotalScore + p.driftComboScore);
+            ui.rect(24, 20, 268, 128, panelBg, -0.10f);
+            ui.rect(24, 20, 5, 128, {1.0f, 0.82f, 0.16f, 1.0f}, -0.10f);
+            ui.text("LAP " + std::to_string(std::min(p.lap, track.theme.laps)) + "/" + std::to_string(track.theme.laps),
+                    42, 26, 0.44f, teal);
+            ui.text("TOTAL: " + std::to_string(totalD) + " / " + std::to_string(ev.driftTarget),
+                    42, 56, 0.38f, totalD >= ev.driftTarget ? Vec4{0.32f, 1.0f, 0.55f, 1.0f} : Vec4{1, 1, 1, 1});
+            ui.text("BEST:  " + std::to_string(int(p.lastBankedScore)), 42, 82, 0.36f, {0.78f, 0.88f, 0.96f, 0.9f});
+            float nextMult = std::min(5.0f, p.driftMultiplier + 0.5f);
+            char mBuf[48];
+            std::snprintf(mBuf, sizeof(mBuf), "GAIN X%.1f AT %d", nextMult, int(std::floor(p.driftComboScore / 500.0f) + 1.0f) * 500);
+            ui.text(mBuf, 42, 110, 0.30f, {1.0f, 0.82f, 0.16f, 0.92f});
+            // Bold yellow multiplier badge!
+            char xBuf[16];
+            std::snprintf(xBuf, sizeof(xBuf), "X%.1f", p.driftMultiplier);
+            ui.textRight(xBuf, 278, 22, 0.72f, {1.0f, 0.86f, 0.14f, 1.0f});
+        } else {
+            ui.rect(24, 20, 232, 100, panelBg, -0.10f);
+            ui.rect(24, 20, 5, 100, inCareer ? eventTypeColor(getCareerEvents()[activeCareerEvent].type) : teal, -0.10f);
+            ui.text("LAP  " + std::to_string(std::min(p.lap, track.theme.laps)) + "/" + std::to_string(track.theme.laps),
+                    40, 24, 0.62f, teal);
+            ui.text("CURRENT: " + fmtTime(p.currentLapTime), 42, 62, 0.34f, {0.92f, 0.96f, 1.0f, 0.95f});
+            std::string bStr = p.bestLapTime > 0 ? fmtTime(p.bestLapTime) : "--:--.--";
+            ui.text("BEST:       " + bStr, 42, 88, 0.34f, {0.68f, 0.86f, 0.94f, 0.85f});
+            if (koMode) {
                 bool danger = (p.place >= aliveCount && aliveCount > 1);
-                ui.rect(28, 122, 210, 32, danger ? Vec4{0.55f, 0.06f, 0.10f, 0.85f} : Vec4{0.04f, 0.03f, 0.08f, 0.72f}, -0.15f);
-                ui.textCentered(danger ? "DANGER: LAST!" : "KNOCKOUT LIVE", 133, 125, 0.38f,
+                ui.rect(24, 128, 210, 28, danger ? Vec4{0.62f, 0.06f, 0.10f, 0.88f} : panelBg, -0.10f);
+                ui.textCentered(danger ? "DANGER: LAST!" : "KNOCKOUT LIVE", 129, 131, 0.34f,
                                 danger ? Vec4{1.0f, 0.86f, 0.20f, 1.0f} : Vec4{1.0f, 0.48f, 0.18f, 1.0f});
-            } else if (ev.type == EventType::BossDuel) {
-                ui.rect(28, 122, 210, 32, {0.22f, 0.03f, 0.06f, 0.82f}, -0.15f);
-                ui.textCentered("BOSS: " + ev.rivalName, 133, 125, 0.38f, {1.0f, 0.28f, 0.34f, 1.0f});
             }
         }
 
-        // Bottom-left: Minimap
-        drawMinimap(36, H - 208, 174, 174);
+        // --- MIDDLE-LEFT: Translucent Minimap ---
+        drawMinimap(28, H * 0.42f, 162, 162);
 
-        // Center-top: Drift combo banner!
-        if (p.driftComboScore > 40.0f) {
+        // --- TOP-RIGHT: Position + Live Standings / Drift Leaderboard + Style Points! ---
+        float rw = 248, rx = W - rw - 24;
+        float boardH = 66.0f + float(cars.size()) * 26.0f + 34.0f;
+        ui.rect(rx, 20, rw, boardH, panelBg, -0.06f);
+        ui.rect(rx + rw - 5, 20, 5, boardH, teal, -0.06f);
+        static const char* ord[5] = {"", "1ST", "2ND", "3RD", "4TH"};
+        ui.text(ord[std::clamp(p.place, 1, 4)], rx + 16, 22, 0.84f,
+                p.place == 1 ? Vec4{1.0f, 0.86f, 0.18f, 1.0f} : Vec4{1, 1, 1, 1});
+        ui.text("/ " + std::to_string(std::max(1, activeField)), rx + 98, 42, 0.44f, {0.72f, 0.86f, 0.94f, 0.9f});
+
+        std::vector<int> order(cars.size());
+        for (size_t i = 0; i < cars.size(); ++i) order[i] = (int)i;
+        std::sort(order.begin(), order.end(), [&](int a, int b) { return cars[a].place < cars[b].place; });
+
+        for (size_t k = 0; k < order.size(); ++k) {
+            const auto& c = cars[order[k]];
+            float sy = 76.0f + float(k) * 26.0f;
+            Vec4 rowCol = c.isPlayer ? Vec4{1.0f, 0.86f, 0.22f, 1.0f}
+                        : (c.eliminated ? Vec4{1.0f, 0.24f, 0.28f, 0.85f} : Vec4{0.82f, 0.90f, 0.98f, 0.88f});
+            ui.text(std::to_string(k + 1) + ". " + c.driverName, rx + 16, sy, 0.34f, rowCol);
+            std::string rightTxt;
+            if (c.eliminated) rightTxt = "KNOCKED OUT";
+            else if (driftMode) rightTxt = std::to_string(int(c.driftTotalScore + c.driftComboScore));
+            else if (c.isPlayer) rightTxt = std::to_string((int)std::round(displaySpeed(c.speedKmh()))) + (save.useMph ? " MPH" : " KMH");
+            else {
+                float gap = (p.totalProgress - c.totalProgress);
+                char gBuf[24];
+                std::snprintf(gBuf, sizeof(gBuf), "%+.0fm", -gap);
+                rightTxt = gBuf;
+            }
+            ui.textRight(rightTxt, rx + rw - 16, sy, 0.32f, rowCol);
+        }
+        float styY = 76.0f + float(cars.size()) * 26.0f + 6.0f;
+        ui.rect(rx + 14, styY - 3, rw - 28, 1.5f, {1, 1, 1, 0.16f});
+        ui.text("STYLE", rx + 16, styY + 2, 0.32f, teal);
+        ui.textRight(std::to_string(int(p.stylePoints)), rx + rw - 16, styY + 2, 0.36f, {1.0f, 0.86f, 0.20f, 1.0f});
+
+        // --- TOP-CENTER: Floating yellow italic DRIFT combo ---
+        if (p.driftComboScore > 30.0f) {
             float cx = W * 0.5f;
             float pulse = 1.0f + 0.06f * std::sin(globalTime * 16.0f);
             char buf[64];
-            std::snprintf(buf, sizeof(buf), "DRIFT +%d  x%.1f", (int)p.driftComboScore, p.driftMultiplier);
-            ui.rect(cx - 170, 96, 340, 52, {0.04f, 0.02f, 0.08f, 0.72f}, -0.20f);
-            ui.rect(cx - 170, 144, 340 * clampf(p.driftTimer / 1.65f, 0.0f, 1.0f), 4, {1.0f, 0.20f, 0.72f, 1.0f}, -0.20f);
-            ui.textCentered(buf, cx, 102, 0.66f * pulse, {1.0f, 0.86f, 0.22f, 1.0f});
+            std::snprintf(buf, sizeof(buf), "DRIFT %d", (int)p.driftComboScore);
+            ui.textCentered(buf, cx, 78, 0.92f * pulse, {1.0f, 0.86f, 0.14f, 1.0f});
+            ui.rect(cx - 110, 128, 220 * clampf(p.driftTimer / 1.65f, 0.0f, 1.0f), 4, {1.0f, 0.86f, 0.14f, 0.95f}, -0.20f);
         } else if (p.driftBankFade > 0.02f && p.lastBankedScore >= 60.0f) {
             char buf[64];
             std::snprintf(buf, sizeof(buf), "+%d DRIFT!", (int)p.lastBankedScore);
-            ui.textCentered(buf, W * 0.5f, 106, 0.68f, {0.25f, 1.0f, 0.55f, p.driftBankFade});
+            ui.textCentered(buf, W * 0.5f, 82, 0.72f, {0.25f, 1.0f, 0.55f, p.driftBankFade});
         }
 
         // Wrong way warning
@@ -1359,35 +1766,153 @@ private:
             ui.textCentered("WRONG WAY", W * 0.5f, 185, 1.15f, {1.0f, 0.16f, 0.22f, 1.0f});
         }
 
-        // Bottom-right: Sleek Underground Tachometer Arc + Digital Speedo + NOS Bar!
-        float cx = W - 156, cy = H - 142;
-        float rIn = 86, rOut = 104;
-        float aStart = 2.35f, aEnd = 7.05f - 0.85f; // ~220 degree sweep
-        aEnd = aStart + 4.35f;
-        ui.arc(cx, cy, rIn - 8, rOut + 8, aStart - 0.05f, aEnd + 0.05f, 36, {0.02f, 0.03f, 0.08f, 0.72f});
-        ui.arc(cx, cy, rIn, rOut, aStart, aEnd, 36, {1, 1, 1, 0.12f});
+        // --- BOTTOM-RIGHT: Clean NFS: Underground Analog Tachometer + Digital Speedo + N2O + Turbo/Angle ---
+        float cx = W - 128, cy = H - 154;
+        float rIn = 80, rOut = 96;
+        // Symmetrical 240-degree sweep centered straight up (120° bottom-left to 60° bottom-right)
+        float aStart = 2.0944f, aEnd = 7.3304f;
+
+        // Solid translucent dark-glass circular backing + outer cyan bezel ring
+        ui.arc(cx, cy, 0.0f, rOut + 10.0f, 0.0f, TWO_PI, 40, {0.015f, 0.035f, 0.075f, 0.80f});
+        ui.arc(cx, cy, rOut + 8.0f, rOut + 10.5f, 0.0f, TWO_PI, 40, {0.18f, 0.90f, 1.0f, 0.38f});
+        // Base empty tachometer track
+        ui.arc(cx, cy, rIn, rOut, aStart, aEnd, 40, {1.0f, 1.0f, 1.0f, 0.11f});
+
+        // Redline zone (82% - 100%)
+        ui.arc(cx, cy, rIn, rOut, lerpf(aStart, aEnd, 0.82f), aEnd, 8, {1.0f, 0.16f, 0.22f, 0.55f});
+
+        // Active RPM sweep bar
         float rpmFrac = clampf(p.rpm, 0.0f, 1.0f);
         float aRpm = lerpf(aStart, aEnd, rpmFrac);
-        Vec4 rpmCol = rpmFrac > 0.86f ? Vec4{1.0f, 0.16f, 0.24f, 1.0f} : (p.nosActive ? Vec4{0.15f, 0.92f, 1.0f, 1.0f} : Vec4{0.0f, 0.88f, 1.0f, 1.0f});
-        ui.arc(cx, cy, rIn, rOut, aStart, aRpm, std::max(2, int(rpmFrac * 36)), rpmCol);
+        Vec4 rpmCol = rpmFrac > 0.82f ? Vec4{1.0f, 0.18f, 0.24f, 1.0f}
+                    : (p.nosActive ? Vec4{0.25f, 0.95f, 1.0f, 1.0f} : Vec4{0.22f, 1.0f, 0.54f, 1.0f});
+        ui.arc(cx, cy, rIn, rOut, aStart, aRpm, std::max(2, int(rpmFrac * 40)), rpmCol);
 
-        // Speed & Gear inside arc
+        // Crisp 0..9 radial tachometer tick marks around the ring
+        for (int t = 0; t <= 9; ++t) {
+            float tf = float(t) / 9.0f;
+            float ang = lerpf(aStart, aEnd, tf);
+            float ct = std::cos(ang), st = std::sin(ang);
+            Vec4 tCol = (t >= 8) ? Vec4{1.0f, 0.28f, 0.32f, 0.95f} : Vec4{0.82f, 0.92f, 1.0f, 0.72f};
+            ui.line(cx + ct * (rIn - 7.0f), cy + st * (rIn - 7.0f),
+                    cx + ct * (rOut + 2.0f), cy + st * (rOut + 2.0f), 2.2f, tCol);
+        }
+
+        // Crisp leading-edge needle pointer at current RPM
+        {
+            float cn = std::cos(aRpm), sn = std::sin(aRpm);
+            ui.line(cx + cn * (rIn - 12.0f), cy + sn * (rIn - 12.0f),
+                    cx + cn * (rOut + 4.0f), cy + sn * (rOut + 4.0f), 3.6f, {1.0f, 1.0f, 1.0f, 1.0f});
+        }
+
+        // Speed & Unit cleanly centered inside the dark dial face
         char spdBuf[16];
-        std::snprintf(spdBuf, sizeof(spdBuf), "%d", (int)std::round(p.speedKmh()));
-        ui.textCentered(spdBuf, cx, cy - 42, 1.48f, {1, 1, 1, 1});
-        ui.textCentered("KM/H", cx, cy + 20, 0.36f, {0.68f, 0.78f, 0.92f, 0.9f});
-        ui.textCentered("G" + std::to_string(p.gear), cx, cy + 44, 0.62f,
-                        rpmFrac > 0.88f ? Vec4{1.0f, 0.22f, 0.28f, 1.0f} : Vec4{1.0f, 0.82f, 0.22f, 1.0f});
+        std::snprintf(spdBuf, sizeof(spdBuf), "%d", (int)std::round(displaySpeed(p.speedKmh())));
+        ui.textCentered(spdBuf, cx, cy - 48, 1.32f, {1, 1, 1, 1});
+        ui.textCentered(speedUnit(), cx, cy + 16, 0.30f, teal);
 
-        // Glowing NOS tank bar underneath tachometer
-        float nx = W - 282, ny = H - 36, nw = 248, nh = 16;
-        ui.rect(nx, ny, nw, nh, {0.02f, 0.03f, 0.08f, 0.82f}, -0.25f);
-        Vec4 nosCol = p.nosActive ? Vec4{0.35f, 1.0f, 1.0f, 1.0f} : Vec4{0.0f, 0.74f, 1.0f, 0.95f};
-        ui.rect(nx + 2, ny + 2, (nw - 4) * clampf(p.nos, 0.0f, 1.0f), nh - 4, nosCol, -0.25f);
-        ui.text("NOS", nx - 52, ny - 5, 0.42f, p.nos > 0.1f ? Vec4{0.2f, 0.95f, 1.0f, 1.0f} : Vec4{0.5f, 0.55f, 0.65f, 0.8f});
+        // Compact Gear badge pill at bottom inside of dial
+        ui.rect(cx - 22, cy + 40, 44, 24, {0.0f, 0.85f, 1.0f, 0.16f}, -0.18f);
+        ui.textCentered(std::to_string(p.gear), cx, cy + 41, 0.48f,
+                        rpmFrac > 0.86f ? Vec4{1.0f, 0.24f, 0.28f, 1.0f} : Vec4{1.0f, 0.86f, 0.18f, 1.0f});
 
-        // Compact key hints top-right
-        ui.textRight("C: CAM  R: RESET  M: MUSIC  V: RAIN  ESC: PAUSE", W - 28, 22, 0.32f, {0.75f, 0.82f, 0.94f, 0.72f});
+        // Dedicated crisp horizontal N2O bar centered cleanly underneath the speedometer (zero overlap!)
+        float nx = cx - 82, ny = cy + rOut + 18.0f, nw = 178, nh = 13;
+        ui.rect(nx, ny, nw, nh, {0.015f, 0.04f, 0.09f, 0.88f}, -0.22f);
+        ui.rectOutline(nx, ny, nw, nh, 1.4f, {0.18f, 0.90f, 1.0f, 0.50f}, -0.22f);
+        float nFrac = clampf(p.nos, 0.0f, 1.0f);
+        ui.rect(nx + 2, ny + 2, (nw - 4) * nFrac, nh - 4,
+                p.nosActive ? Vec4{0.48f, 1.0f, 1.0f, 1.0f} : Vec4{0.0f, 0.76f, 1.0f, 1.0f}, -0.22f);
+        ui.textRight("N2O", nx - 8, ny - 2, 0.32f, p.nos > 0.08f ? teal : Vec4{0.5f, 0.58f, 0.68f, 0.75f});
+
+        // Secondary mini gauge cleanly spaced to the left (generous gap from speedometer!)
+        float mx = cx - 178, my = cy + 36;
+        float mrIn = 34, mrOut = 43;
+        ui.arc(mx, my, 0.0f, mrOut + 5.0f, 0.0f, TWO_PI, 28, {0.015f, 0.035f, 0.075f, 0.80f});
+        ui.arc(mx, my, mrOut + 3.5f, mrOut + 5.2f, 0.0f, TWO_PI, 28, {0.18f, 0.90f, 1.0f, 0.32f});
+        ui.arc(mx, my, mrIn, mrOut, aStart, aEnd, 24, {1, 1, 1, 0.12f});
+        if (driftMode) {
+            float deg = clampf(p.slipAngle * RAD2DEG, 0.0f, 90.0f);
+            float dF = deg / 90.0f;
+            ui.arc(mx, my, mrIn, mrOut, aStart, lerpf(aStart, aEnd, dF), std::max(2, int(dF * 24)), {1.0f, 0.84f, 0.16f, 1.0f});
+            ui.textCentered(std::to_string((int)deg), mx, my - 16, 0.44f, {1.0f, 0.86f, 0.16f, 1.0f});
+            ui.textCentered("ANGLE", mx, my + 8, 0.24f, {0.82f, 0.88f, 0.96f, 0.88f});
+        } else {
+            float tF = clampf(p.turboSpool, 0.0f, 1.0f);
+            ui.arc(mx, my, mrIn, mrOut, aStart, lerpf(aStart, aEnd, tF), std::max(2, int(tF * 24)), teal);
+            ui.textCentered("TURBO", mx, my - 14, 0.25f, teal);
+            ui.textCentered(std::to_string(int(tF * 100)) + "%", mx, my + 4, 0.32f, {1, 1, 1, 0.95f});
+        }
+
+        // Compact key hints bottom-center
+        ui.textCentered("C: CAM  R: RESET  M: MUSIC  V: RAIN  ESC: PAUSE", W * 0.5f, H - 24, 0.28f, {0.75f, 0.84f, 0.94f, 0.65f});
+    }
+
+    // Iconic NFS: Underground (2003) DRAG MODE HUD with oversized vertical left tachometer!
+    void drawDragHUD() {
+        const auto& p = cars[0];
+        float W = float(renderer.width), H = float(renderer.height);
+        Vec4 panelBg{0.02f, 0.05f, 0.11f, 0.72f};
+        Vec4 teal{0.18f, 0.90f, 1.0f, 1.0f};
+
+        // --- LEFT EDGE: Oversized vertical curved Tachometer + Gear + N2O arc ---
+        float cx = -110.0f, cy = H * 0.50f;
+        float rIn = 235.0f, rOut = 272.0f;
+        float a0 = 0.72f, a1 = -0.72f; // vertical right-facing arc (-41 deg to +41 deg)
+        ui.arc(cx, cy, rIn - 12, rOut + 12, a1 - 0.04f, a0 + 0.04f, 36, panelBg);
+        ui.arc(cx, cy, rIn, rOut, a1, a0, 36, {1, 1, 1, 0.14f});
+
+        float rpmF = clampf(p.rpm, 0.0f, 1.0f);
+        float aRpm = lerpf(a0, a1, rpmF);
+        // Green launch / perfect shift zone indicator!
+        ui.arc(cx, cy, rIn - 4, rOut + 4, lerpf(a0, a1, 0.94f), lerpf(a0, a1, 0.80f), 8, {0.22f, 1.0f, 0.52f, 0.62f});
+        // Redline zone
+        ui.arc(cx, cy, rIn, rOut, a1, lerpf(a0, a1, 0.94f), 5, {1.0f, 0.16f, 0.22f, 0.80f});
+        Vec4 barCol = rpmF > 0.94f ? Vec4{1.0f, 0.16f, 0.22f, 1.0f} : (rpmF >= 0.80f ? Vec4{0.22f, 1.0f, 0.52f, 1.0f} : teal);
+        ui.arc(cx, cy, rIn, rOut, std::min(a0, aRpm), std::max(a0, aRpm), std::max(2, int(rpmF * 36)), barCol);
+
+        // N2O curved blue bar right outside drag tach
+        ui.arc(cx, cy, rOut + 14, rOut + 26, a1, a0, 28, {0.0f, 0.12f, 0.22f, 0.75f});
+        float nF = clampf(p.nos, 0.0f, 1.0f);
+        float aNos = lerpf(a0, a1, nF);
+        ui.arc(cx, cy, rOut + 14, rOut + 26, std::min(a0, aNos), std::max(a0, aNos), std::max(2, int(nF * 28)),
+               p.nosActive ? Vec4{0.45f, 1.0f, 1.0f, 1.0f} : Vec4{0.0f, 0.72f, 1.0f, 1.0f});
+
+        // Oversized Gear digit
+        ui.text(std::to_string(p.gear), 66, cy - 68, 2.25f,
+                (rpmF >= 0.80f && rpmF <= 0.94f) ? Vec4{0.22f, 1.0f, 0.52f, 1.0f} : (rpmF > 0.94f ? Vec4{1.0f, 0.18f, 0.22f, 1.0f} : Vec4{1, 1, 1, 1}));
+        ui.text("SHIFT [E/SPC]", 32, cy + 44, 0.30f, {1.0f, 0.86f, 0.22f, 0.95f});
+        ui.text("N2O [SHIFT]", 32, cy + 68, 0.28f, teal);
+
+        // --- TOP-RIGHT: Position + Run Timer + KM/H + Style + Progress ---
+        ui.rect(W - 266, 20, 242, 168, panelBg, -0.06f);
+        ui.rect(W - 29, 20, 5, 168, {0.62f, 0.42f, 1.0f, 1.0f}, -0.06f);
+        static const char* ord[5] = {"", "1ST", "2ND", "3RD", "4TH"};
+        ui.text(ord[std::clamp(p.place, 1, 4)], W - 250, 22, 0.92f, p.place == 1 ? Vec4{1.0f, 0.86f, 0.18f, 1.0f} : Vec4{1, 1, 1, 1});
+        ui.text("/ " + std::to_string((int)cars.size()), W - 166, 46, 0.44f, teal);
+        ui.text(fmtTime(raceTime), W - 248, 78, 0.48f, {1, 1, 1, 1});
+        char spdBuf[32];
+        std::snprintf(spdBuf, sizeof(spdBuf), "%d %s", (int)std::round(displaySpeed(p.speedKmh())), speedUnit());
+        ui.text(spdBuf, W - 248, 110, 0.56f, teal);
+        ui.text("STYLE: " + std::to_string(int(p.stylePoints)), W - 248, 148, 0.36f, {1.0f, 0.86f, 0.20f, 1.0f});
+
+        // Straight distance progress bar top-center
+        float pFrac = clampf(p.pos.z / std::max(1.0f, track.dragFinishDist), 0.0f, 1.0f);
+        ui.rect(W * 0.5f - 180, 26, 360, 14, panelBg, -0.15f);
+        ui.rect(W * 0.5f - 178, 28, 356 * pFrac, 10, {0.22f, 1.0f, 0.62f, 1.0f}, -0.15f);
+        ui.textCentered(std::to_string(int(std::max(0.0f, track.dragFinishDist - p.pos.z))) + "m TO FINISH",
+                        W * 0.5f, 44, 0.34f, {0.88f, 0.94f, 1.0f, 0.92f});
+
+        // Floating yellow/green shift callout popup!
+        if (p.shiftCalloutTimer > 0.0f && !p.shiftCallout.empty()) {
+            float alpha = clampf(p.shiftCalloutTimer * 1.8f, 0.0f, 1.0f);
+            ui.textCentered(p.shiftCallout, W * 0.5f, H * 0.24f, 0.92f,
+                            {p.shiftCalloutCol.x, p.shiftCalloutCol.y, p.shiftCalloutCol.z, alpha});
+        }
+        // Prompt during countdown
+        if (state == GameState::Countdown) {
+            ui.textCentered("HOLD [W/UP] TO REV INTO GREEN ZONE!", W * 0.5f, H * 0.58f, 0.50f, {0.22f, 1.0f, 0.52f, 1.0f});
+        }
     }
 
     void drawMinimap(float x, float y, float w, float h) {
@@ -1407,11 +1932,12 @@ private:
             Vec2 b = toMap(track.minimapPoints[j].x, track.minimapPoints[j].y);
             ui.line(a.x, a.y, b.x, b.y, 4.0f, {0.82f, 0.88f, 0.96f, 0.55f});
         }
-        // Car dots (AI in magenta/orange, player in glowing cyan)
+        // Car dots (AI in cool blue, player in signature NFSU orange!)
         for (int i = (int)cars.size() - 1; i >= 0; --i) {
+            if (cars[i].eliminated) continue;
             Vec2 mp = toMap(cars[i].pos.x, cars[i].pos.z);
             float sz = (i == 0) ? 10.0f : 7.0f;
-            Vec4 col = (i == 0) ? Vec4{0.0f, 0.95f, 1.0f, 1.0f} : Vec4{1.0f, 0.25f, 0.65f, 1.0f};
+            Vec4 col = (i == 0) ? Vec4{1.0f, 0.56f, 0.12f, 1.0f} : Vec4{0.18f, 0.72f, 1.0f, 1.0f};
             ui.rect(mp.x - sz * 0.5f, mp.y - sz * 0.5f, sz, sz, col);
         }
     }
@@ -1426,16 +1952,129 @@ private:
         ui.textCentered(txt, W * 0.5f, H * 0.30f, scale, col);
     }
 
+    void drawSettingsUI() {
+        float W = float(renderer.width), H = float(renderer.height);
+        float s = clampf(H / 720.0f, 0.72f, 1.4f);
+
+        ui.rect(0, 0, W, H, {0.01f, 0.018f, 0.048f, 0.70f});
+
+        // Header bar
+        ui.rect(0, 0, W, 86.0f * s, {0.02f, 0.03f, 0.07f, 0.88f});
+        ui.rect(0, 84.0f * s, W, 3.0f * s, {0.0f, 0.90f, 1.0f, 0.95f});
+        ui.text("SETTINGS", 48.0f * s, 20.0f * s, 0.96f * s, {1, 1, 1, 1});
+        ui.textRight(returnStateFromSettings == GameState::Paused ? "IN-RACE" : "GLOBAL CONFIG",
+                     W - 48.0f * s, 30.0f * s, 0.44f * s, {0.18f, 0.90f, 1.0f, 0.95f});
+
+        // Left: Interactive General Settings List
+        float px = 48.0f * s, py = 114.0f * s, pw = std::min(W * 0.46f, 560.0f * s), ph = H - 180.0f * s;
+        ui.rect(px, py, pw, ph, {0.02f, 0.035f, 0.08f, 0.88f});
+        ui.rect(px, py, 4.0f * s, ph, !settingsFocusRight ? Vec4{0.0f, 0.90f, 1.0f, 0.95f} : Vec4{0.32f, 0.38f, 0.48f, 0.6f});
+
+        static const char* camNames[3] = {"CHASE FAR", "CHASE CLOSE", "HOOD / BUMPER"};
+        static const char* bloomNames[3] = {"OFF", "LOW", "HIGH"};
+
+        int volPct = int(std::round(save.masterVolume * 100.0f));
+        const char* labels[9] = {
+            "MASTER VOLUME",
+            "MUSIC",
+            "SPEED UNITS",
+            "DEFAULT CAMERA",
+            "RAIN WEATHER",
+            "BLOOM & GLOW",
+            "MOTION BLUR",
+            "DISPLAY MODE",
+            "RESET SAVE DATA"
+        };
+        std::string vals[9] = {
+            std::to_string(volPct) + "%",
+            save.musicEnabled ? "ON" : "OFF",
+            save.useMph ? "MPH" : "KM/H",
+            camNames[std::clamp(save.defaultCam, 0, 2)],
+            save.rainEnabled ? "ON" : "OFF",
+            bloomNames[std::clamp(save.bloomQuality, 0, 2)],
+            save.motionBlurEnabled ? "ON" : "OFF",
+            isFullscreen ? "FULLSCREEN" : "WINDOWED",
+            resetConfirmArmed ? "CONFIRM [ENTER]" : "PRESS ENTER"
+        };
+
+        float rowH = (ph - 28.0f * s) / 9.0f;
+        for (int i = 0; i < 9; ++i) {
+            bool sel = (!settingsFocusRight && i == settingsCursor);
+            float y = py + 14.0f * s + i * rowH;
+            if (sel) {
+                Vec4 hl = (i == 8 && resetConfirmArmed) ? Vec4{1.0f, 0.18f, 0.24f, 0.28f} : Vec4{0.0f, 0.85f, 1.0f, 0.24f};
+                ui.rect(px + 10.0f * s, y + 2.0f * s, pw - 20.0f * s, rowH - 4.0f * s, hl, -0.10f);
+            }
+            if (i == 8) {
+                ui.rect(px + 16.0f * s, y, pw - 32.0f * s, 1.5f * s, {1, 1, 1, 0.14f});
+            }
+            Vec4 lc = (i == 8) ? Vec4{1.0f, 0.40f, 0.44f, 1.0f}
+                    : (sel ? Vec4{0.18f, 0.94f, 1.0f, 1.0f} : Vec4{0.78f, 0.85f, 0.94f, 0.95f});
+            ui.text(labels[i], px + 28.0f * s, y + rowH * 0.25f, 0.42f * s, lc);
+
+            if (i == 0) {
+                // Visual volume bar slider
+                float bx = px + pw - 245.0f * s, bw = 140.0f * s;
+                ui.rect(bx, y + rowH * 0.38f, bw, 12.0f * s, {1, 1, 1, 0.14f}, -0.20f);
+                ui.rect(bx, y + rowH * 0.38f, bw * clampf(save.masterVolume, 0.0f, 1.0f), 12.0f * s,
+                        {0.18f, 0.90f, 1.0f, 1.0f}, -0.20f);
+                ui.textRight(vals[i], px + pw - 26.0f * s, y + rowH * 0.25f, 0.42f * s, {1, 1, 1, 1});
+            } else {
+                Vec4 vc = (i == 8 && resetConfirmArmed) ? Vec4{1.0f, 0.86f, 0.20f, 1.0f}
+                        : ((vals[i] == "OFF" || vals[i] == "WINDOWED") ? Vec4{0.68f, 0.74f, 0.84f, 0.9f} : Vec4{1, 1, 1, 1});
+                ui.textRight(vals[i], px + pw - 26.0f * s, y + rowH * 0.25f, 0.42f * s, vc);
+            }
+        }
+
+        // Right: Interactive Key Bindings Panel!
+        float cx = px + pw + 28.0f * s, cw = W - cx - 48.0f * s;
+        ui.rect(cx, py, cw, ph, {0.02f, 0.035f, 0.08f, 0.88f});
+        ui.rect(cx, py, 4.0f * s, ph, settingsFocusRight ? Vec4{0.0f, 0.90f, 1.0f, 0.95f} : Vec4{1.0f, 0.18f, 0.68f, 0.65f});
+        ui.text("KEY BINDS", cx + 26.0f * s, py + 16.0f * s, 0.56f * s, {1, 1, 1, 1});
+        ui.textRight(settingsFocusRight ? (waitingForKey ? "PRESS ANY KEY" : "ACTIVE [TAB]") : "[TAB] EDIT",
+                     cx + cw - 24.0f * s, py + 22.0f * s, 0.30f * s,
+                     waitingForKey ? Vec4{1.0f, 0.86f, 0.18f, 1.0f} : (settingsFocusRight ? Vec4{0.18f, 0.92f, 1.0f, 1.0f} : Vec4{0.68f, 0.76f, 0.88f, 0.85f}));
+        ui.rect(cx + 24.0f * s, py + 54.0f * s, cw - 48.0f * s, 2.0f * s, {1, 1, 1, 0.14f});
+
+        const int CTRL_ITEMS = KeyBindings::COUNT + 1;
+        float crowH = (ph - 72.0f * s) / float(CTRL_ITEMS);
+        for (int i = 0; i < CTRL_ITEMS; ++i) {
+            bool sel = (settingsFocusRight && i == controlsCursor);
+            float ry = py + 62.0f * s + i * crowH;
+            if (sel) {
+                Vec4 hl = (i == KeyBindings::COUNT) ? Vec4{1.0f, 0.35f, 0.20f, 0.24f}
+                        : (waitingForKey ? Vec4{1.0f, 0.84f, 0.16f, 0.30f} : Vec4{0.0f, 0.85f, 1.0f, 0.24f});
+                ui.rect(cx + 10.0f * s, ry + 1.0f * s, cw - 20.0f * s, crowH - 2.0f * s, hl, -0.10f);
+            }
+            if (i < KeyBindings::COUNT) {
+                ui.text(KeyBindings::actionLabel(i), cx + 26.0f * s, ry + crowH * 0.18f, 0.32f * s,
+                        sel ? Vec4{1, 1, 1, 1} : Vec4{0.74f, 0.82f, 0.94f, 0.92f});
+                std::string kStr = (sel && waitingForKey) ? "PRESS KEY..." : keyCodeName(save.keys.at(i));
+                Vec4 kc = (sel && waitingForKey) ? Vec4{1.0f, 0.86f, 0.18f, 1.0f} : Vec4{0.18f, 0.92f, 1.0f, 1.0f};
+                ui.textRight(kStr, cx + cw - 26.0f * s, ry + crowH * 0.18f, 0.32f * s, kc);
+            } else {
+                ui.rect(cx + 16.0f * s, ry, cw - 32.0f * s, 1.5f * s, {1, 1, 1, 0.14f});
+                ui.text("RESET CONTROLS", cx + 26.0f * s, ry + crowH * 0.20f, 0.32f * s, {1.0f, 0.56f, 0.22f, 1.0f});
+                ui.textRight("PRESS ENTER", cx + cw - 26.0f * s, ry + crowH * 0.20f, 0.30f * s, {0.82f, 0.88f, 0.96f, 0.9f});
+            }
+        }
+
+        const char* hint = waitingForKey
+            ? "PRESS ANY KEY TO BIND  |  ESC CANCEL"
+            : "UP/DOWN SELECT  |  TAB SWITCH PANEL  |  ENTER REBIND / CHANGE  |  ESC SAVE & BACK";
+        ui.textCentered(hint, W * 0.5f, H - 38.0f * s, 0.36f * s, {0.84f, 0.90f, 0.98f, 0.92f});
+    }
+
     void drawPausedUI() {
         float W = float(renderer.width), H = float(renderer.height);
         ui.rect(0, 0, W, H, {0.01f, 0.02f, 0.05f, 0.68f});
-        ui.textCentered("PAUSED", W * 0.5f, H * 0.28f, 1.4f, {1, 1, 1, 1});
-        static const char* opts[3] = {"RESUME", "RESTART RACE", "MAIN MENU"};
-        for (int i = 0; i < 3; ++i) {
+        ui.textCentered("PAUSED", W * 0.5f, H * 0.25f, 1.4f, {1, 1, 1, 1});
+        static const char* opts[4] = {"RESUME", "SETTINGS", "RESTART RACE", "MAIN MENU"};
+        for (int i = 0; i < 4; ++i) {
             bool sel = (i == pauseCursor);
-            float y = H * 0.45f + i * 62.0f;
-            if (sel) ui.rect(W * 0.5f - 180, y, 360, 46, {0.0f, 0.88f, 1.0f, 0.28f}, -0.20f);
-            ui.textCentered(opts[i], W * 0.5f, y + 6, 0.68f, sel ? Vec4{0.2f, 0.96f, 1.0f, 1.0f} : Vec4{0.82f, 0.86f, 0.94f, 0.9f});
+            float y = H * 0.42f + i * 58.0f;
+            if (sel) ui.rect(W * 0.5f - 180, y, 360, 44, {0.0f, 0.88f, 1.0f, 0.28f}, -0.20f);
+            ui.textCentered(opts[i], W * 0.5f, y + 6, 0.64f, sel ? Vec4{0.2f, 0.96f, 1.0f, 1.0f} : Vec4{0.82f, 0.86f, 0.94f, 0.9f});
         }
     }
 
@@ -1452,13 +2091,13 @@ private:
         std::string heading;
         if (inCareer) {
             if (resultsKnockedOut) heading = "KNOCKED OUT!";
-            else if (resultsCleared) heading = (activeCareerEvent == careerEventCount() - 1) ? "UNDERGROUND CHAMPION!" : "EVENT CLEARED!";
+            else if (resultsCleared) heading = (activeCareerEvent == careerEventCount() - 1) ? "OLYMPIC CHAMPION!" : "EVENT CLEARED!";
             else heading = "EVENT FAILED";
         } else {
             static const char* rankStr[5] = {"", "1ST PLACE!", "2ND PLACE", "3RD PLACE", "4TH PLACE"};
             heading = rankStr[std::clamp(resultsPlace, 1, 4)];
         }
-        ui.textCentered(heading, W * 0.5f, py + 22, inCareer && resultsCleared && activeCareerEvent == 11 ? 0.86f : 1.08f,
+        ui.textCentered(heading, W * 0.5f, py + 22, inCareer && resultsCleared && activeCareerEvent == careerEventCount() - 1 ? 0.86f : 1.08f,
                         (resultsPlace == 1 || resultsCleared) ? Vec4{1.0f, 0.86f, 0.20f, 1.0f} : topCol);
 
         const auto& p = cars[0];
@@ -1469,7 +2108,7 @@ private:
         float ry = py + 96.0f;
         row(ry, "RACE TIME",   fmtTime(p.finishTime),                         {1, 1, 1, 1}); ry += 36;
         row(ry, "BEST LAP",    p.bestLapTime > 0 ? fmtTime(p.bestLapTime) : "--:--.--", {0.0f, 0.92f, 1.0f, 1.0f}); ry += 36;
-        row(ry, "TOP SPEED",   std::to_string((int)p.topSpeedKmh) + " KM/H",  {1, 1, 1, 1}); ry += 36;
+        row(ry, "TOP SPEED",   std::to_string((int)std::round(displaySpeed(p.topSpeedKmh))) + " " + speedUnit(), {1, 1, 1, 1}); ry += 36;
         row(ry, "DRIFT SCORE", std::to_string((int)p.driftTotalScore),        {1.0f, 0.30f, 0.75f, 1.0f}); ry += 42;
         ui.rect(px + 44, ry - 4, 492, 2, {1, 1, 1, 0.18f}); ry += 8;
         row(ry, "RACE PRIZE",  "+" + fmtCash(resultsCashEarned),              {0.35f, 1.0f, 0.55f, 1.0f}); ry += 34;
@@ -1495,7 +2134,7 @@ private:
         ui.textCentered(hint, W * 0.5f, py + panelH + 18, 0.44f, {0.90f, 0.94f, 1.0f, 0.92f});
     }
 
-    // --- Save / Load (with automatic migration from v1 to v2!) ---
+    // --- Save / Load (with automatic migration from v1, v2, v3, and v4 to v5!) ---
     void loadSave() {
         std::ifstream f("save.dat", std::ios::binary);
         if (!f.is_open()) return;
@@ -1505,9 +2144,91 @@ private:
         if (sz == (std::streamoff)sizeof(SaveData)) {
             SaveData tmp;
             f.read(reinterpret_cast<char*>(&tmp), sizeof(SaveData));
-            if (tmp.magic == 0x41504559u) {
+            if (tmp.magic == 0x4150455Cu) {
                 save = tmp;
                 save.careerUnlocked = std::clamp(save.careerUnlocked, 1, careerEventCount());
+                save.masterVolume = clampf(save.masterVolume, 0.0f, 1.0f);
+                save.defaultCam = std::clamp(save.defaultCam, 0, 2);
+                save.bloomQuality = std::clamp(save.bloomQuality, 0, 2);
+            }
+        } else if (sz == (std::streamoff)sizeof(SaveDataV4)) {
+            SaveDataV4 v4;
+            f.read(reinterpret_cast<char*>(&v4), sizeof(SaveDataV4));
+            if (v4.magic == 0x4150455Bu) {
+                save.cash = v4.cash;
+                save.selectedCar = v4.selectedCar;
+                save.selectedTrack = std::clamp(v4.selectedTrack, 0, 3);
+                for (int i = 0; i < 4; ++i) {
+                    save.ownedCars[i] = v4.ownedCars[i];
+                    save.customs[i] = v4.customs[i];
+                    save.bestLaps[i] = v4.bestLaps[i];
+                }
+                save.rep = v4.rep;
+                save.totalStylePoints = v4.totalStylePoints;
+                save.careerUnlocked = std::clamp(v4.careerUnlocked, 1, careerEventCount());
+                for (int i = 0; i < 15; ++i) {
+                    save.careerCleared[i] = v4.careerCleared[i];
+                    save.careerBestPlace[i] = v4.careerBestPlace[i];
+                    save.careerBestDrift[i] = v4.careerBestDrift[i];
+                }
+                save.masterVolume = clampf(v4.masterVolume, 0.0f, 1.0f);
+                save.musicEnabled = v4.musicEnabled;
+                save.useMph = v4.useMph;
+                save.defaultCam = std::clamp(v4.defaultCam, 0, 2);
+                save.rainEnabled = v4.rainEnabled;
+                save.bloomQuality = std::clamp(v4.bloomQuality, 0, 2);
+                save.motionBlurEnabled = v4.motionBlurEnabled;
+            }
+        } else if (sz == (std::streamoff)sizeof(SaveDataV3)) {
+            SaveDataV3 v3;
+            f.read(reinterpret_cast<char*>(&v3), sizeof(SaveDataV3));
+            if (v3.magic == 0x4150455Au) {
+                save.cash = v3.cash;
+                save.selectedCar = v3.selectedCar;
+                save.selectedTrack = std::clamp(v3.selectedTrack, 0, 3);
+                for (int i = 0; i < 4; ++i) {
+                    save.ownedCars[i] = v3.ownedCars[i];
+                    save.customs[i] = v3.customs[i];
+                    save.bestLaps[i] = v3.bestLaps[i];
+                }
+                save.rep = v3.rep;
+                save.totalStylePoints = v3.totalStylePoints;
+                save.careerUnlocked = std::clamp(v3.careerUnlocked, 1, careerEventCount());
+                for (int i = 0; i < 15; ++i) {
+                    save.careerCleared[i] = v3.careerCleared[i];
+                    save.careerBestPlace[i] = v3.careerBestPlace[i];
+                    save.careerBestDrift[i] = v3.careerBestDrift[i];
+                }
+            }
+        } else if (sz == (std::streamoff)sizeof(SaveDataV2)) {
+            SaveDataV2 v2;
+            f.read(reinterpret_cast<char*>(&v2), sizeof(SaveDataV2));
+            if (v2.magic == 0x41504559u) {
+                save.cash = v2.cash;
+                save.selectedCar = v2.selectedCar;
+                save.selectedTrack = std::clamp(v2.selectedTrack, 0, 3);
+                for (int i = 0; i < 4; ++i) {
+                    save.ownedCars[i] = v2.ownedCars[i];
+                    save.customs[i].paintIdx = v2.customs[i].paintIdx;
+                    save.customs[i].neonIdx = v2.customs[i].neonIdx;
+                    save.customs[i].rimColorIdx = v2.customs[i].rimColorIdx;
+                    save.customs[i].spoilerStyle = v2.customs[i].spoilerStyle;
+                    save.customs[i].vinylStyle = v2.customs[i].vinylStyle;
+                    save.customs[i].bodyKit = v2.customs[i].bodyKit;
+                    save.customs[i].roofScoop = 1;
+                    save.customs[i].engineLvl = v2.customs[i].engineLvl;
+                    save.customs[i].turboLvl = v2.customs[i].turboLvl;
+                    save.customs[i].tireLvl = v2.customs[i].tireLvl;
+                    save.customs[i].nosLvl = v2.customs[i].nosLvl;
+                }
+                for (int i = 0; i < 3; ++i) save.bestLaps[i] = v2.bestLaps[i];
+                save.rep = v2.rep;
+                save.careerUnlocked = std::clamp(v2.careerUnlocked, 1, careerEventCount());
+                for (int i = 0; i < 12; ++i) {
+                    save.careerCleared[i] = v2.careerCleared[i];
+                    save.careerBestPlace[i] = v2.careerBestPlace[i];
+                    save.careerBestDrift[i] = v2.careerBestDrift[i];
+                }
             }
         } else if (sz == (std::streamoff)sizeof(SaveDataV1)) {
             SaveDataV1 v1;
@@ -1518,7 +2239,17 @@ private:
                 save.selectedTrack = v1.selectedTrack;
                 for (int i = 0; i < 4; ++i) {
                     save.ownedCars[i] = v1.ownedCars[i];
-                    save.customs[i] = v1.customs[i];
+                    save.customs[i].paintIdx = v1.customs[i].paintIdx;
+                    save.customs[i].neonIdx = v1.customs[i].neonIdx;
+                    save.customs[i].rimColorIdx = v1.customs[i].rimColorIdx;
+                    save.customs[i].spoilerStyle = v1.customs[i].spoilerStyle;
+                    save.customs[i].vinylStyle = v1.customs[i].vinylStyle;
+                    save.customs[i].bodyKit = v1.customs[i].bodyKit;
+                    save.customs[i].roofScoop = 1;
+                    save.customs[i].engineLvl = v1.customs[i].engineLvl;
+                    save.customs[i].turboLvl = v1.customs[i].turboLvl;
+                    save.customs[i].tireLvl = v1.customs[i].tireLvl;
+                    save.customs[i].nosLvl = v1.customs[i].nosLvl;
                 }
                 for (int i = 0; i < 3; ++i) save.bestLaps[i] = v1.bestLaps[i];
             }

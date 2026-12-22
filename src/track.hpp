@@ -50,6 +50,8 @@ public:
     TrackTheme theme;
     std::vector<TrackSample> samples;
     float totalLength = 0.0f;
+    bool isDragStrip = false;
+    float dragFinishDist = 900.0f;
 
     Mesh roadMesh;
     Mesh curbMesh;
@@ -80,6 +82,11 @@ public:
                 "CANYON EXPRESS", "HIGHWAY OVERDRIVE  //  3 LAPS", 3,
                 {0.018f, 0.05f, 0.08f}, {0.09f, 0.16f, 0.20f}, {0.035f, 0.065f, 0.095f}, 0.0034f,
                 {0.35f, 1.0f, 0.65f}, {1.0f, 0.62f, 0.22f}, {0.25f, 1.0f, 0.55f}, 11.6f, 3000
+            },
+            {
+                "OLYMPIC DRAG", "STRAIGHTWAY 900M  //  MANUAL SHIFT", 1,
+                {0.028f, 0.035f, 0.095f}, {0.18f, 0.10f, 0.24f}, {0.055f, 0.045f, 0.12f}, 0.0032f,
+                {1.0f, 0.78f, 0.30f}, {0.16f, 0.85f, 1.0f}, {0.62f, 0.42f, 1.0f}, 9.5f, 2500
             }
         };
         return list;
@@ -88,6 +95,31 @@ public:
     void build(int id) {
         trackId = id % (int)themes().size();
         theme = themes()[trackId];
+        isDragStrip = (trackId == 3);
+        dragFinishDist = 900.0f;
+        samples.clear();
+
+        if (isDragStrip) {
+            const int S = 220;
+            const float step = 5.0f; // 1100m straightaway
+            samples.reserve(S);
+            for (int i = 0; i < S; ++i) {
+                TrackSample s;
+                s.pos = {0.0f, 0.0f, float(i) * step - 40.0f};
+                s.forward = {0.0f, 0.0f, 1.0f};
+                s.right = {1.0f, 0.0f, 0.0f};
+                s.up = {0.0f, 1.0f, 0.0f};
+                s.dist = float(i) * step;
+                s.halfWidth = theme.roadHalfWidth;
+                s.curvature = 0.0f;
+                samples.push_back(s);
+            }
+            totalLength = float(S - 1) * step;
+            buildMinimap();
+            buildGeometry();
+            return;
+        }
+
         std::vector<Vec3> ctrl = controlPointsFor(trackId);
 
         const int N = (int)ctrl.size();
@@ -302,8 +334,8 @@ private:
         float vAccum = 0.0f;
         Rng rng(uint32_t(90210 + trackId * 7771));
 
-        for (int i = 0; i < S; ++i) {
-            int j = (i + 1) % S;
+        for (int i = 0; i < (isDragStrip ? S - 1 : S); ++i) {
+            int j = isDragStrip ? (i + 1) : ((i + 1) % S);
             const auto& a = samples[i];
             const auto& b = samples[j];
             float segLen = (b.pos - a.pos).len();
@@ -393,6 +425,46 @@ private:
                                    {0.62f, 0.10f, 0.28f}, {lc.x * 2.6f, lc.y * 2.6f, lc.z * 2.6f, 1.0f});
                     if ((i % 12 == 0) && (side == (swapSide ? 1 : -1))) {
                         lights.push_back({bulbPos - Vec3{0, 1.4f, 0}, lc * 1.4f, 34.0f});
+                    }
+                }
+            }
+
+            // Concrete rail/highway tunnel arches (National Rail / Olympic Tunnel vibe!)
+            bool inTunnel = (trackId == 0 && i >= 152 && i <= 184) ||
+                            (trackId == 3 && i >= 95 && i <= 130);
+            if (inTunnel && (i % 2 == 0)) {
+                float th = 8.4f;
+                for (int side = -1; side <= 1; side += 2) {
+                    Vec3 wPos = a.pos + a.right * (side * (a.halfWidth + 1.35f)) + Vec3{0, th * 0.5f, 0};
+                    addOrientedBox(propMB, wPos, a.right, {0, 1, 0}, a.forward,
+                                   {0.45f, th * 0.5f, 4.4f}, {0.11f, 0.12f, 0.16f, 1.0f});
+                }
+                Vec3 ceilC = a.pos + Vec3{0, th, 0};
+                addOrientedBox(propMB, ceilC, a.right, {0, 1, 0}, a.forward,
+                               {a.halfWidth + 1.8f, 0.55f, 4.5f}, {0.09f, 0.10f, 0.14f, 1.0f});
+                // Glowing tunnel strip light every 4 samples
+                if (i % 4 == 0) {
+                    addOrientedBox(emMB, ceilC - Vec3{0, 0.58f, 0}, a.right, {0, 1, 0}, a.forward,
+                                   {2.8f, 0.10f, 1.8f}, {1.8f, 2.2f, 2.8f, 1.0f});
+                }
+            }
+
+            // Stacked industrial shipping containers on Neon Docks!
+            if (trackId == 1 && (i % 9 == 0) && !sharpCorner) {
+                static const Vec4 containerCols[4] = {
+                    {0.58f, 0.12f, 0.16f, 1.0f},
+                    {0.10f, 0.34f, 0.58f, 1.0f},
+                    {0.12f, 0.44f, 0.32f, 1.0f},
+                    {0.62f, 0.38f, 0.08f, 1.0f}
+                };
+                for (int side = -1; side <= 1; side += 2) {
+                    if (rng.next01() < 0.35f) continue;
+                    int stacks = rng.rangeInt(1, 3);
+                    Vec3 cBase = a.pos + a.right * (side * (a.halfWidth + 4.2f));
+                    Vec4 cc = containerCols[rng.rangeInt(0, 3)];
+                    for (int st = 0; st < stacks; ++st) {
+                        addOrientedBox(propMB, cBase + Vec3{0, 1.35f + st * 2.75f, 0}, a.right, {0, 1, 0}, a.forward,
+                                       {1.35f, 1.32f, 3.8f}, cc);
                     }
                 }
             }
@@ -507,6 +579,23 @@ private:
         curbMB.addQuad({gc.x - gs, gc.y, gc.z + gs}, {gc.x + gs, gc.y, gc.z + gs},
                        {gc.x + gs, gc.y, gc.z - gs}, {gc.x - gs, gc.y, gc.z - gs},
                        {0, 1, 0}, {0.035f, 0.042f, 0.07f, 1.0f});
+
+        // Finish portal banner for straight Drag Strip!
+        if (isDragStrip) {
+            TrackSample sf = sampleAtDist(dragFinishDist);
+            float fh = 10.6f;
+            for (int side = -1; side <= 1; side += 2) {
+                Vec3 colP = sf.pos + sf.right * (side * (sf.halfWidth + 1.8f)) + Vec3{0, fh * 0.5f, 0};
+                addOrientedBox(propMB, colP, sf.right, {0, 1, 0}, sf.forward, {0.7f, fh * 0.5f, 0.9f}, {0.10f, 0.12f, 0.16f, 1.0f});
+                addOrientedBox(emMB, colP - sf.right * (side * 0.72f), sf.right, {0, 1, 0}, sf.forward, {0.08f, fh * 0.48f, 0.25f}, {3.2f, 1.1f, 2.8f, 1.0f});
+            }
+            addOrientedBox(propMB, sf.pos + Vec3{0, fh, 0}, sf.right, {0, 1, 0}, sf.forward, {sf.halfWidth + 2.6f, 0.9f, 0.9f}, {0.10f, 0.12f, 0.16f, 1.0f});
+            addOrientedBox(emMB, sf.pos + Vec3{0, fh - 0.5f, 0} - sf.forward * 0.92f, sf.right, {0, 1, 0}, sf.forward, {sf.halfWidth + 1.4f, 0.24f, 0.08f}, {1.2f, 3.2f, 2.2f, 1.0f});
+            // Iconic lit Art Deco skyline spire straight ahead at end of drag strip!
+            bldMB.addBox({0, 82.0f, 1140.0f}, {32.0f, 86.0f, 24.0f}, {0.75f, 0.80f, 0.98f, 1.0f}, 4.0f, 9.0f);
+            emMB.addBox({0, 174.0f, 1140.0f}, {4.0f, 12.0f, 4.0f}, {0.6f, 2.2f, 3.0f, 1.0f});
+            emMB.addBox({0, 168.0f, 1140.0f}, {33.0f, 0.8f, 25.0f}, {2.6f, 0.8f, 2.2f, 1.0f});
+        }
 
         // Distant skyline silhouette ring around the whole map for epic midnight atmosphere
         Vec2 mapCenter = (mapMin + mapMax) * 0.5f;

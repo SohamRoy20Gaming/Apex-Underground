@@ -14,21 +14,22 @@ A 3D night street-racing game built in **C++17** with **Win32 + OpenGL 3.3 Core*
 
 ## Features
 
-- **Underground Career Mode (12 Events, 3 Tiers)**
-  - **Event Types:** Circuit, Lap Knockout (last place eliminated each lap), Drift Attack (hit target score), and 1v1 Boss Duels (`KORA`, `REX`, `ZERO-X`).
-  - **REP & Ranks:** Climb from `STREET ROOKIE` → `NIGHT RUNNER` → `DRIFT PRO` → `UNDERGROUND ACE` → `BAYVIEW LEGEND`.
-  - **Style Rating & Bonuses:** Visual mods raise your car's star rating (`1.0`–`5.0`), awarding up to a **+40% bonus** on Career win payouts, plus tier-clear cash bonuses.
-  - **Persistent Saves:** Progress, cash, unlocked cars, upgrades, and best lap times are saved to `save.dat` (with automatic v1 → v2 save migration).
+- **Underground Career Mode (15 Events, 3 Tiers)**
+  - **Event Types:** Circuit, Sprint, Lap Knockout (last place eliminated each lap), Drift Attack (hit target score w/ live 4-car leaderboard), **Drag Race** (manual shifting, launch rev, overrev/blown engine), and 1v1 Boss Duels (`KORA`, `REX`, and final boss `EDDIE` in a gold/orange GT-R).
+  - **REP & Ranks:** Climb from `STREET ROOKIE` → `NIGHT RUNNER` → `DRIFT PRO` → `UNDERGROUND ACE` → `OLYMPIC LEGEND`.
+  - **Style Rating & Bonuses:** Visual mods (including Roof Scoop) raise your car's star rating (`1.0`–`5.0`), awarding up to a **+40% bonus** on Career win payouts, plus tier-clear cash bonuses. Live **Style Points** accumulate during every race.
+  - **Persistent Saves:** Progress, cash, Style Points, unlocked cars, upgrades, and best lap times are saved to `save.dat` (with automatic v1/v2 → v3 save migration).
 
-- **3 Night Circuits**
-  - **Bayview Loop** — downtown skyline sweepers
-  - **Neon Docks** — technical harbor drift circuit
+- **4 Night Circuits & Olympic Drag Strip**
+  - **Bayview Loop** — downtown skyline sweepers with concrete rail tunnel section
+  - **Neon Docks** — technical harbor drift circuit with stacked shipping containers
   - **Canyon Express** — fast elevated highway with elevation changes
+  - **Olympic Drag** — 900m 4-lane straightaway under neon overpasses & tunnel arches toward a lit Art Deco skyline spire
 
 - **Underground Garage & Tuning**
   - 4 unlockable tuner cars: **Vortex GT-R**, **Kaze RX-S**, **Apex Supr-X**, **Strike Evo-9**.
   - Live rotating 3D garage turntable with wet floor reflections and neon lighting.
-  - Customize paint (10 colors), neon underglow (8 colors), rim colors, spoilers, vinyls, and widebody kits.
+  - Customize paint (10 colors), neon underglow (8 colors), rim colors, spoilers, vinyls, widebody kits, and **roof scoops** (plus glowing `UNDRGND` rear license plate).
   - Upgrade **Engine**, **Turbo**, **Tires**, and **Nitrous** (Levels 0–3).
 
 - **Graphics & Effects**
@@ -47,7 +48,8 @@ A 3D night street-racing game built in **C++17** with **Win32 + OpenGL 3.3 Core*
 | Action | Key |
 | --- | --- |
 | Drive / Steer | `WASD` or `Arrow Keys` |
-| Handbrake / Drift | `Space` |
+| Handbrake / Drift (Shift Up in Drag) | `Space` |
+| Manual Shift Up / Down (Drag) | `E` / `Q` |
 | Nitrous (NOS) | `Shift` or `N` |
 | Camera Mode (Far / Close / Hood) | `C` |
 | Reset Car to Track | `R` |

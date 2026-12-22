@@ -82,6 +82,7 @@ struct CarCustom {
     int spoilerStyle = 2;   // 0=None, 1=Lip, 2=GT Wing, 3=Double Drag
     int vinylStyle = 1;     // 0=Clean, 1=Center Stripes, 2=Side Slash, 3=Two-Tone Hood
     int bodyKit = 1;        // 0=Street, 1=Widebody
+    int roofScoop = 1;      // 0=None, 1=Rally Roof Scoop (classic NFSU!)
     int engineLvl = 0;      // 0..3
     int turboLvl = 0;       // 0..3
     int tireLvl = 0;        // 0..3
@@ -181,8 +182,26 @@ struct CarMeshSet {
         );
         // Painted roof panel (or carbon two-tone!)
         Vec4 roofCol = (cu.vinylStyle == 3) ? carbonCol : pCol;
-        bodyMB.addBox({0, sp.cabinHeight - 0.01f, (sp.cabinStart + sp.cabinEnd) * 0.5f - 0.12f},
+        float roofZ = (sp.cabinStart + sp.cabinEnd) * 0.5f - 0.12f;
+        bodyMB.addBox({0, sp.cabinHeight - 0.01f, roofZ},
                       {cwTop + 0.03f, 0.045f, (sp.cabinEnd - sp.cabinStart) * 0.5f + 0.04f}, roofCol);
+
+        // Iconic NFS Underground roof scoop!
+        if (cu.roofScoop > 0) {
+            bodyMB.addTrapezoid(
+                {-0.18f, sp.cabinHeight + 0.02f, roofZ - 0.28f}, { 0.18f, sp.cabinHeight + 0.02f, roofZ - 0.28f},
+                { 0.15f, sp.cabinHeight + 0.02f, roofZ + 0.22f}, {-0.15f, sp.cabinHeight + 0.02f, roofZ + 0.22f},
+                {-0.10f, sp.cabinHeight + 0.08f, roofZ - 0.18f}, { 0.10f, sp.cabinHeight + 0.08f, roofZ - 0.18f},
+                { 0.14f, sp.cabinHeight + 0.14f, roofZ + 0.22f}, {-0.14f, sp.cabinHeight + 0.14f, roofZ + 0.22f},
+                (cu.vinylStyle == 3) ? carbonCol : pCol
+            );
+            // Dark intake opening on front face of scoop
+            trimMB.addBox({0, sp.cabinHeight + 0.08f, roofZ + 0.22f}, {0.11f, 0.045f, 0.02f}, {0.02f, 0.02f, 0.03f, 1.0f});
+        }
+
+        // Rear "UNDRGND" illuminated license plate panel
+        trimMB.addBox({0, 0.38f, -hl + 0.02f}, {0.34f, 0.10f, 0.03f}, {0.08f, 0.12f, 0.16f, 1.0f});
+        hlMB.addBox({0, 0.38f, -hl + 0.005f}, {0.26f, 0.065f, 0.015f}, {0.82f, 0.96f, 1.0f, 1.0f});
 
         // Side mirrors
         for (int s = -1; s <= 1; s += 2) {
@@ -349,6 +368,14 @@ struct CarState {
     float driftMultiplier = 1.0f;
     float driftBankFade = 0.0f;
     float lastBankedScore = 0.0f;
+    float stylePoints = 0.0f;   // live NFSU Style Points accumulator
+
+    // Drag race state
+    float dragOverrev = 0.0f;
+    bool engineBlown = false;
+    float shiftCalloutTimer = 0.0f;
+    std::string shiftCallout;
+    Vec4 shiftCalloutCol{1, 1, 1, 1};
 
     // Race progress
     int trackHint = 0;
@@ -403,6 +430,8 @@ struct CarState {
         nos = 1.0f; nosActive = false;
         drifting = false; slipAngle = 0; driftTimer = 0; driftComboScore = 0;
         driftTotalScore = 0; driftMultiplier = 1.0f; driftBankFade = 0; lastBankedScore = 0;
+        stylePoints = 0.0f;
+        dragOverrev = 0.0f; engineBlown = false; shiftCalloutTimer = 0.0f; shiftCallout.clear();
         trackHint = track.findNearestSample(pos);
         trackS = sOffset;
         prevTrackS = sOffset;
@@ -631,6 +660,12 @@ struct CarState {
         float kmh = curSpd * 3.6f;
         if (kmh > topSpeedKmh) topSpeedKmh = kmh;
 
+        // Live Style Points (earned from high speed, NOS, drafting, and drifting!)
+        if (curSpd > 48.0f) stylePoints += (curSpd - 48.0f) * 0.35f * dt;
+        if (nosActive) stylePoints += 22.0f * dt;
+        if (draftBonus > 0.1f) stylePoints += 35.0f * draftBonus * dt;
+        if (drifting) stylePoints += (curSlip * curSpd * 8.0f) * dt;
+
         // Lap counting (cross start/finish from >85% to <15%)
         currentLapTime += dt;
         float halfLen = track.totalLength * 0.5f;
@@ -654,6 +689,146 @@ struct CarState {
             totalProgress = float(lap - 1) * track.totalLength + trackS;
         }
 
+        return ev;
+    }
+
+    // Authentic NFS: Underground Drag Race physics with manual shifting, perfect launch & overrev!
+    Events stepDragPhysics(float dt, float inThrottle, float inLaneSteer, bool shiftUp, bool shiftDown,
+                           bool inNos, const Track& track, bool raceLive, float finishDist) {
+        Events ev{};
+        shiftCalloutTimer = std::max(0.0f, shiftCalloutTimer - dt);
+        backfireTimer = std::max(0.0f, backfireTimer - dt);
+        impactCooldown = std::max(0.0f, impactCooldown - dt);
+
+        if (!raceLive) {
+            throttle = inThrottle;
+            float tgtRpm = 0.16f + inThrottle * 0.82f;
+            rpm = dampf(rpm, tgtRpm, 7.5f, dt);
+            brake = 1.0f;
+            return ev;
+        }
+
+        if (engineBlown) {
+            throttle = 0.0f;
+            speed = dampf(speed, 0.0f, 1.5f, dt);
+            vel = forward() * speed;
+            pos += vel * dt;
+            rpm = dampf(rpm, 0.08f, 4.0f, dt);
+            wheelSpin += speed * dt / 0.34f;
+            return ev;
+        }
+
+        throttle = clampf(inThrottle, 0.0f, 1.0f);
+        brake = 0.0f;
+        float maxSpd = topSpeedMS() * 1.24f; // blistering drag top speed (300+ km/h!)
+        float nosCapMult = 1.0f + custom.nosLvl * 0.22f;
+
+        nosActive = inNos && nos > 0.015f && throttle > 0.1f && speed > 4.0f;
+        if (nosActive) {
+            nos = std::max(0.0f, nos - (0.28f / nosCapMult) * dt);
+            maxSpd *= 1.16f;
+            stylePoints += 28.0f * dt;
+        }
+
+        // Manual shift logic!
+        if (shiftTimer > 0.0f) shiftTimer -= dt;
+        if (shiftUp && gear < 6 && shiftTimer <= 0.0f) {
+            bool perfect = (rpm >= 0.80f && rpm <= 0.94f);
+            bool good    = (rpm >= 0.68f && rpm < 0.80f);
+            bool early   = (rpm < 0.68f);
+            gear++;
+            shiftTimer = perfect ? 0.06f : 0.14f;
+            backfireTimer = perfect ? 0.24f : 0.14f;
+            ev.shifted = true;
+            if (perfect) {
+                speed += 3.6f; // punchy NFSU Perfect Shift boost!
+                stylePoints += 150.0f;
+                nos = std::min(1.0f, nos + 0.08f);
+                shiftCallout = "PERFECT SHIFT! +150";
+                shiftCalloutCol = {0.25f, 1.0f, 0.55f, 1.0f};
+            } else if (good) {
+                speed += 1.4f;
+                stylePoints += 75.0f;
+                shiftCallout = "GOOD SHIFT +75";
+                shiftCalloutCol = {1.0f, 0.86f, 0.22f, 1.0f};
+            } else if (early) {
+                shiftCallout = "EARLY SHIFT";
+                shiftCalloutCol = {0.72f, 0.84f, 1.0f, 1.0f};
+            } else {
+                shiftCallout = "LATE SHIFT!";
+                shiftCalloutCol = {1.0f, 0.45f, 0.18f, 1.0f};
+            }
+            shiftCalloutTimer = 1.15f;
+            rpm = std::max(0.32f, rpm - 0.34f);
+            dragOverrev = std::max(0.0f, dragOverrev - 0.45f);
+        }
+        if (shiftDown && gear > 1 && shiftTimer <= 0.0f) {
+            gear--;
+            rpm = std::min(1.0f, rpm + 0.28f);
+            shiftTimer = 0.08f;
+        }
+
+        // Acceleration by gear ratio
+        static const float gearSpeedCap[7] = {0.0f, 0.20f, 0.36f, 0.54f, 0.72f, 0.89f, 1.10f};
+        float gMax = maxSpd * gearSpeedCap[gear];
+        float gPrev = (gear > 1) ? maxSpd * gearSpeedCap[gear - 1] * 0.65f : 0.0f;
+        float engForce = accelPower() * 1.18f * throttle * (shiftTimer > 0.0f ? 0.2f : 1.0f);
+        if (nosActive) engForce += 22.0f + custom.nosLvl * 4.5f;
+        if (speed > gMax && gear < 6) {
+            // Hitting rev limiter in current gear!
+            engForce = 0.0f;
+            dragOverrev += dt * 0.55f;
+            if (dragOverrev > 0.45f) {
+                shiftCallout = "OVERREV! SHIFT NOW!";
+                shiftCalloutCol = {1.0f, 0.22f, 0.24f, 1.0f};
+                shiftCalloutTimer = 0.25f;
+            }
+            if (dragOverrev >= 1.55f && isPlayer) {
+                engineBlown = true;
+                shiftCallout = "ENGINE BLOWN!";
+                shiftCalloutCol = {1.0f, 0.14f, 0.18f, 1.0f};
+                shiftCalloutTimer = 3.0f;
+                ev.wallHit = true;
+                ev.wallHitForce = 0.9f;
+            }
+        } else {
+            dragOverrev = std::max(0.0f, dragOverrev - dt * 1.2f);
+        }
+
+        float drag = 0.0028f * speed * speed + 0.45f * speed;
+        speed = std::max(0.0f, speed + (engForce - drag) * dt);
+
+        float tgtRpm = clampf((speed - gPrev) / std::max(8.0f, gMax - gPrev), 0.18f, 1.0f);
+        if (speed > gMax && gear < 6) tgtRpm = 0.97f + 0.03f * std::sin(currentLapTime * 45.0f);
+        rpm = dampf(rpm, tgtRpm, 14.0f, dt);
+        turboSpool = dampf(turboSpool, throttle > 0.5f ? clampf((rpm - 0.30f) * 1.5f, 0.0f, 1.0f) : 0.0f, 6.0f, dt);
+
+        // Smooth lane-change steering straight down the highway (+Z)
+        float maxLat = 7.8f;
+        lateralSpeed = dampf(lateralSpeed, inLaneSteer * 11.5f, 10.0f, dt);
+        lateralOffset = clampf(lateralOffset + lateralSpeed * dt, -maxLat, maxLat);
+        yaw = dampf(yaw, clampf(lateralSpeed * 0.016f, -0.14f, 0.14f), 14.0f, dt);
+        roll = dampf(roll, clampf(-lateralSpeed * 0.004f, -0.05f, 0.05f), 10.0f, dt);
+        pitch = dampf(pitch, clampf(-engForce * 0.0018f, -0.055f, 0.04f), 9.0f, dt);
+
+        pos.x = lateralOffset;
+        pos.z += speed * dt;
+        pos.y = 0.02f;
+        vel = {lateralSpeed, 0.0f, speed};
+        wheelSpin += speed * dt / 0.34f;
+        trackS = pos.z;
+        totalProgress = pos.z;
+        steerAngle = dampf(steerAngle, inLaneSteer * 0.18f, 12.0f, dt);
+
+        float kmh = speed * 3.6f;
+        if (kmh > topSpeedKmh) topSpeedKmh = kmh;
+        currentLapTime += dt;
+
+        if (pos.z >= finishDist && !finished) {
+            finished = true;
+            ev.raceDone = true;
+        }
+        (void)track;
         return ev;
     }
 };
