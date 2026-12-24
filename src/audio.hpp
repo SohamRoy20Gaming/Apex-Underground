@@ -105,6 +105,7 @@ private:
         double musicTime = 0.0;
         float lpNoise = 0.0f, bpPrev = 0.0f, bpState = 0.0f;
         float screechLp = 0.0f;
+        float engLp = 0.0f, engLp2 = 0.0f;
         float bovEnv = 0.0f, impactEnv = 0.0f, beepEnv = 0.0f, cashEnv = 0.0f, lapEnv = 0.0f;
         float curBeepFreq = 440.0f;
         uint32_t rng = 0x1337C0DEu;
@@ -153,40 +154,46 @@ private:
 
                 float sampleL = 0.0f, sampleR = 0.0f;
 
-                // --- 1. Tuner engine harmonic synth ---
+                // --- 1. Warm tuned engine harmonic synth (2-pole low-pass removes harsh buzz!) ---
                 if (race) {
-                    float engFreq = lerpf(58.0f, 340.0f, rpm * rpm * 0.55f + rpm * 0.45f);
+                    float engFreq = lerpf(54.0f, 235.0f, rpm * rpm * 0.55f + rpm * 0.45f);
                     engPhase += engFreq * dt;
-                    engPhase2 += engFreq * 2.005 * dt;
+                    engPhase2 += engFreq * 1.50 * dt; // warm 5th harmonic (tuned inline-6 growl!)
                     if (engPhase >= 1.0) engPhase -= 1.0;
                     if (engPhase2 >= 1.0) engPhase2 -= 1.0;
 
                     float saw1 = float(engPhase * 2.0 - 1.0);
-                    float saw2 = float(engPhase2 * 2.0 - 1.0);
+                    float tri2 = 1.0f - 4.0f * std::abs(float(engPhase2) - 0.5f);
                     float sub = std::sin(float(engPhase * TWO_PI));
-                    float growl = std::tanh((saw1 * 0.55f + saw2 * 0.35f + sub * 0.65f) * (1.4f + thr * 1.1f));
-                    float exhaustNoise = lpNoise * (0.08f + thr * 0.12f) * (0.5f + rpm * 0.6f);
-                    float engVol = (0.14f + thr * 0.13f + nos * 0.05f);
-                    float engSig = (growl + exhaustNoise) * engVol;
+                    float rawEng = std::tanh((saw1 * 0.38f + tri2 * 0.30f + sub * 0.72f) * (1.25f + thr * 0.75f));
+
+                    // Dynamic 2-pole low-pass filter opens softly with throttle & RPM (no harsh mosquito buzz!)
+                    float cutoff = clampf(0.055f + thr * 0.085f + rpm * 0.070f, 0.04f, 0.24f);
+                    engLp  += (rawEng - engLp) * cutoff;
+                    engLp2 += (engLp  - engLp2) * cutoff;
+
+                    float exhaustNoise = lpNoise * (0.06f + thr * 0.09f) * (0.4f + rpm * 0.6f);
+                    float engVol = (0.14f + thr * 0.11f + nos * 0.04f);
+                    float engSig = (engLp2 + exhaustNoise) * engVol;
                     sampleL += engSig;
                     sampleR += engSig;
 
-                    // --- 2. Turbo spool whine ---
-                    float tFreq = lerpf(1600.0f, 4400.0f, spool);
+                    // --- 2. Subtle airy turbo spool (replaces piercing high-pitched sine beep!) ---
+                    float tFreq = lerpf(900.0f, 1950.0f, spool);
                     turboPhase += tFreq * dt;
                     if (turboPhase >= 1.0) turboPhase -= 1.0;
-                    float tWhine = std::sin(float(turboPhase * TWO_PI)) * spool * 0.032f;
-                    sampleL += tWhine * 0.9f;
-                    sampleR += tWhine * 1.1f;
+                    float tAir = (noise - lpNoise) * 0.012f * spool + std::sin(float(turboPhase * TWO_PI)) * spool * 0.0055f;
+                    sampleL += tAir * 0.9f;
+                    sampleR += tAir * 1.1f;
 
-                    // --- 3. Blow-off valve flutter (pshh-tututu!) ---
+                    // --- 3. Blow-off valve flutter (softened pshh-tututu on shifts!) ---
                     if (bovEnv > 0.001f) {
                         float flutter = 0.55f + 0.45f * std::sin(bovEnv * 92.0f);
                         float hp = noise - lpNoise;
-                        float bov = hp * bovEnv * flutter * 0.42f;
+                        float bov = hp * bovEnv * flutter * 0.24f;
                         sampleL += bov;
                         sampleR += bov;
-                        bovEnv = std::max(0.0f, bovEnv - float(dt * 1.35));
+                        bovEnv = std::max(0.0f, bovEnv - float(dt * 1.65));
                     }
 
                     // --- 4. Tire drift screech (resonant bandpass noise) ---

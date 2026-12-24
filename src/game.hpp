@@ -1320,6 +1320,7 @@ private:
                 float sb = cars[b].driftTotalScore + cars[b].driftComboScore;
                 return sa > sb;
             }
+            if (cars[a].finished != cars[b].finished) return cars[a].finished;
             return cars[a].totalProgress > cars[b].totalProgress;
         });
         for (size_t rank = 0; rank < order.size(); ++rank) {
@@ -2105,8 +2106,11 @@ private:
             ui.text(k, px + 44, ry, 0.46f, {0.72f, 0.80f, 0.92f, 1.0f});
             ui.textRight(v, px + 536, ry, 0.46f, vc);
         };
-        float ry = py + 96.0f;
-        row(ry, "RACE TIME",   fmtTime(p.finishTime),                         {1, 1, 1, 1}); ry += 36;
+        float ry = py + 90.0f;
+        static const char* finOrd[5] = {"", "1ST", "2ND", "3RD", "4TH"};
+        row(ry, "FINISH PLACE", std::string(finOrd[std::clamp(resultsPlace, 1, 4)]) + " / " + std::to_string((int)cars.size()),
+            resultsPlace == 1 ? Vec4{1.0f, 0.86f, 0.20f, 1.0f} : Vec4{1, 1, 1, 1}); ry += 34;
+        row(ry, "RACE TIME",   fmtTime(p.finishTime),                         {1, 1, 1, 1}); ry += 34;
         row(ry, "BEST LAP",    p.bestLapTime > 0 ? fmtTime(p.bestLapTime) : "--:--.--", {0.0f, 0.92f, 1.0f, 1.0f}); ry += 36;
         row(ry, "TOP SPEED",   std::to_string((int)std::round(displaySpeed(p.topSpeedKmh))) + " " + speedUnit(), {1, 1, 1, 1}); ry += 36;
         row(ry, "DRIFT SCORE", std::to_string((int)p.driftTotalScore),        {1.0f, 0.30f, 0.75f, 1.0f}); ry += 42;

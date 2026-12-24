@@ -502,18 +502,21 @@ struct CarState {
         static const float gearMaxRatio[7] = {0.0f, 0.22f, 0.37f, 0.54f, 0.71f, 0.87f, 1.08f};
         if (shiftTimer > 0.0f) shiftTimer -= dt;
         float spdRatio = absSpd / std::max(10.0f, maxSpd);
-        int desiredGear = 1;
-        for (int g = 1; g <= 6; ++g) {
-            if (spdRatio < gearMaxRatio[g]) { desiredGear = g; break; }
-            desiredGear = 6;
+        int desiredGear = gear;
+        // Clean hysteresis so gears never rapidly hunt back & forth at shift points
+        if (gear < 6 && spdRatio > gearMaxRatio[gear]) {
+            desiredGear = gear + 1;
+        } else if (gear > 1 && spdRatio < gearMaxRatio[gear - 1] * 0.82f) {
+            desiredGear = gear - 1;
         }
         if (desiredGear > gear && shiftTimer <= 0.0f && fwdVel > 3.0f) {
             gear = desiredGear;
-            shiftTimer = 0.10f;
+            shiftTimer = 0.14f;
             backfireTimer = 0.16f;
             ev.shifted = true;
         } else if (desiredGear < gear && shiftTimer <= 0.0f) {
             gear = desiredGear;
+            shiftTimer = 0.10f;
         }
         float gLo = gear > 1 ? gearMaxRatio[gear - 1] * 0.72f : 0.0f;
         float gHi = gearMaxRatio[gear];
@@ -543,8 +546,8 @@ struct CarState {
             brakeForce -= 9.5f * (fwdVel > 0 ? 1.0f : -1.0f);
         }
 
-        // Aerodynamic drag & rolling resistance
-        float drag = 0.0046f * fwdVel * std::abs(fwdVel) + 1.15f * fwdVel;
+        // Aerodynamic drag & rolling resistance (realistic scaling so cars pull smoothly through all 6 gears!)
+        float drag = 0.0038f * fwdVel * std::abs(fwdVel) + 0.08f * fwdVel;
         if (fwdVel > maxSpd) drag += (fwdVel - maxSpd) * 5.2f;
 
         fwdVel += (engForce + brakeForce - drag) * dt;
@@ -682,8 +685,10 @@ struct CarState {
                 }
             }
         }
-        // Handle starting just behind the line on lap 1
-        if (lap == 1 && trackS > track.totalLength * 0.80f && totalProgress < halfLen) {
+        // Handle starting just behind the line on lap 1, and never wrap progress backward on final finish!
+        if (finished) {
+            totalProgress = float(track.theme.laps) * track.totalLength + trackS;
+        } else if (lap == 1 && trackS > track.totalLength * 0.80f && totalProgress < halfLen) {
             totalProgress = trackS - track.totalLength;
         } else {
             totalProgress = float(lap - 1) * track.totalLength + trackS;
@@ -795,7 +800,8 @@ struct CarState {
             dragOverrev = std::max(0.0f, dragOverrev - dt * 1.2f);
         }
 
-        float drag = 0.0028f * speed * speed + 0.45f * speed;
+        float drag = 0.0028f * speed * speed + 0.06f * speed;
+        if (speed > maxSpd) drag += (speed - maxSpd) * 4.5f;
         speed = std::max(0.0f, speed + (engForce - drag) * dt);
 
         float tgtRpm = clampf((speed - gPrev) / std::max(8.0f, gMax - gPrev), 0.18f, 1.0f);
