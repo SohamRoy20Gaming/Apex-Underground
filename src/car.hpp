@@ -361,14 +361,53 @@ struct CarState {
 
     // Drifting & Scoring
     bool drifting = false;
-    float slipAngle = 0.0f;
+    float slipAngle = 0.0f;         // unsigned radians (0..PI/2)
+    float signedSlipAngle = 0.0f;   // signed radians (atan2(vel.dot(car.right()), fwdVel); positive on right turns)
     float driftTimer = 0.0f;
-    float driftComboScore = 0.0f;
-    float driftTotalScore = 0.0f;
-    float driftMultiplier = 1.0f;
+    float driftComboScore = 0.0f;   // RAW unmultiplied active combo points
+    float driftTotalScore = 0.0f;   // banked total drift score
+    float driftMultiplier = 1.0f;   // X1..X5 derived strictly from raw driftComboScore
     float driftBankFade = 0.0f;
+    float driftLostFade = 0.0f;
     float lastBankedScore = 0.0f;
-    float stylePoints = 0.0f;   // live NFSU Style Points accumulator
+    float lastBankedRaw = 0.0f;
+    float lastBankedMult = 1.0f;
+    float bestSingleDrift = 0.0f;
+    float stylePoints = 0.0f;       // live NFSU Style Points accumulator
+
+    static float driftMultiplierForRaw(float rawCombo) {
+        if (rawCombo >= 1750.0f) return 5.0f;
+        if (rawCombo >= 1100.0f) return 4.0f;
+        if (rawCombo >= 600.0f)  return 3.0f;
+        if (rawCombo >= 250.0f)  return 2.0f;
+        return 1.0f;
+    }
+
+    static float nextDriftMultiplierThreshold(float rawCombo) {
+        if (rawCombo < 250.0f)  return 250.0f;
+        if (rawCombo < 600.0f)  return 600.0f;
+        if (rawCombo < 1100.0f) return 1100.0f;
+        if (rawCombo < 1750.0f) return 1750.0f;
+        return 0.0f; // already maxed at X5
+    }
+
+    float activeDriftScore() const { return driftComboScore * driftMultiplier; }
+    float liveDriftTotal() const { return driftTotalScore + activeDriftScore(); }
+
+    void bankActiveDrift() {
+        float banked = driftComboScore * driftMultiplier;
+        if (banked >= 50.0f) {
+            lastBankedScore = banked;
+            lastBankedRaw = driftComboScore;
+            lastBankedMult = driftMultiplier;
+            if (banked > bestSingleDrift) bestSingleDrift = banked;
+            driftTotalScore += banked;
+            driftBankFade = 1.0f;
+        }
+        driftComboScore = 0.0f;
+        driftMultiplier = 1.0f;
+        driftTimer = 0.0f;
+    }
 
     // Drag race state
     float dragOverrev = 0.0f;
@@ -428,8 +467,9 @@ struct CarState {
         pitch = 0; roll = 0; gear = 1; rpm = 0.16f;
         throttle = 0; brake = 0; turboSpool = 0; shiftTimer = 0; backfireTimer = 0;
         nos = 1.0f; nosActive = false;
-        drifting = false; slipAngle = 0; driftTimer = 0; driftComboScore = 0;
-        driftTotalScore = 0; driftMultiplier = 1.0f; driftBankFade = 0; lastBankedScore = 0;
+        drifting = false; slipAngle = 0; signedSlipAngle = 0; driftTimer = 0; driftComboScore = 0;
+        driftTotalScore = 0; driftMultiplier = 1.0f; driftBankFade = 0; driftLostFade = 0;
+        lastBankedScore = 0; lastBankedRaw = 0; lastBankedMult = 1.0f; bestSingleDrift = 0;
         stylePoints = 0.0f;
         dragOverrev = 0.0f; engineBlown = false; shiftCalloutTimer = 0.0f; shiftCallout.clear();
         trackHint = track.findNearestSample(pos);
@@ -447,6 +487,7 @@ struct CarState {
     struct Events {
         bool shifted = false;
         bool wallHit = false;
+        bool driftLost = false;
         float wallHitForce = 0.0f;
         bool lapDone = false;
         bool raceDone = false;
@@ -462,6 +503,7 @@ struct CarState {
         impactCooldown = std::max(0.0f, impactCooldown - dt);
         backfireTimer = std::max(0.0f, backfireTimer - dt);
         driftBankFade = std::max(0.0f, driftBankFade - dt * 0.8f);
+        driftLostFade = std::max(0.0f, driftLostFade - dt * 0.85f);
         scrapeIntensity = std::max(0.0f, scrapeIntensity - dt * 3.0f);
 
         if (!raceLive) {
@@ -543,88 +585,104 @@ struct CarState {
             else engForce -= 14.0f * brake;
         }
         if (inHandbrake && absSpd > 2.0f) {
-            brakeForce -= 9.5f * (fwdVel > 0 ? 1.0f : -1.0f);
+            brakeForce -= 6.5f * (fwdVel > 0 ? 1.0f : -1.0f);
         }
 
         // Aerodynamic drag & rolling resistance (realistic scaling so cars pull smoothly through all 6 gears!)
         float drag = 0.0038f * fwdVel * std::abs(fwdVel) + 0.08f * fwdVel;
         if (fwdVel > maxSpd) drag += (fwdVel - maxSpd) * 5.2f;
 
-        fwdVel += (engForce + brakeForce - drag) * dt;
+        // Apply longitudinal forces in WORLD space along the car's CURRENT heading
+        // (Preserving world-space velocity is what creates real, natural slip angles when steering!)
+        float longAccel = (engForce + brakeForce - drag);
+        vel += fwd * (longAccel * dt);
+        vel.y = 0.0f;
 
-        // --- Arcade-sim steering & smooth NFSU drifting ---
-        float turnFactor = clampf(absSpd / 11.0f, 0.0f, 1.0f);
-        float speedSteerDamp = lerpf(1.0f, 0.56f, clampf(absSpd / 82.0f, 0.0f, 1.0f));
-        float baseTurnRate = 2.65f * (0.88f + sp.baseGrip * 0.14f + custom.tireLvl * 0.05f);
+        // --- Arcade-sim steering & true world-space NFS: Underground drift physics ---
+        float turnFactor = clampf(absSpd / 10.0f, 0.0f, 1.0f);
+        float speedSteerDamp = lerpf(1.0f, 0.58f, clampf(absSpd / 85.0f, 0.0f, 1.0f));
+        float baseTurnRate = 2.45f * (0.88f + sp.baseGrip * 0.14f + custom.tireLvl * 0.04f);
         float steerDir = fwdVel >= -0.5f ? 1.0f : -1.0f;
 
-        float gripBase = 7.8f * sp.baseGrip * (1.0f + custom.tireLvl * 0.12f);
-        float latGrip = inHandbrake ? (2.05f / sp.baseDrift) : gripBase;
+        float preSlipSigned = (absSpd > 6.0f) ? std::atan2(latVel, std::max(1.0f, fwdVel)) : 0.0f;
+        float preSlipAbs = std::abs(preSlipSigned);
+        bool brakeDriftEntry = (brake > 0.25f && std::abs(inSteer) > 0.40f && fwdVel > 18.0f);
+        bool isSliding = (fwdVel > 9.0f && (inHandbrake || brakeDriftEntry || preSlipAbs > 0.14f));
 
-        // Smooth drift initiation when turning hard at speed with brake/handbrake or high slip
-        if (std::abs(inSteer) > 0.55f && absSpd > 24.0f && (inHandbrake || std::abs(latVel) > 5.5f)) {
-            latGrip *= lerpf(1.0f, 0.42f / sp.baseDrift, inHandbrake ? 1.0f : 0.6f);
-            baseTurnRate *= 1.24f;
+        // More authoritative rotation on handbrake/drift entry; counter-steer snaps smoothly back
+        // Note: in our basis (+X = screen-left = car.right()), steering INTO a slide has inSteer * slip < 0,
+        // while COUNTER-steering OUT of a slide has inSteer * slip > 0.
+        float yawBoost = 1.0f;
+        if (inHandbrake && absSpd > 10.0f) yawBoost = 1.28f;
+        else if (brakeDriftEntry) yawBoost = 1.16f;
+        else if (isSliding && inSteer * preSlipSigned > 0.0f) yawBoost = 1.22f; // crisp counter-steer!
+
+        // Soft angular resistance above ~44 deg when steering deeper into the slide (prevents spinouts!)
+        if (fwdVel > 8.0f && preSlipAbs > 0.76f && inSteer * preSlipSigned < 0.0f) {
+            yawBoost *= clampf(1.0f - (preSlipAbs - 0.76f) * 2.8f, 0.15f, 1.0f);
         }
 
-        float targetYawRate = inSteer * baseTurnRate * turnFactor * speedSteerDamp * steerDir;
-        angularVel = dampf(angularVel, targetYawRate, inHandbrake ? 9.5f : 12.5f, dt);
+        float targetYawRate = inSteer * baseTurnRate * yawBoost * turnFactor * speedSteerDamp * steerDir;
+        angularVel = dampf(angularVel, targetYawRate, inHandbrake ? 10.0f : 12.0f, dt);
         yaw = wrapAngle(yaw + angularVel * dt);
 
-        // Rotate velocity into new heading, keeping momentum slide
+        // Decompose UNCHANGED world-space velocity onto the NEW heading basis!
         fwd = forward();
         rgt = right();
-        // Blend between velocity vector (slide) and facing vector (grip)
-        vel = fwd * fwdVel + rgt * latVel;
-        float newLat = vel.dot(rgt);
         float newFwd = vel.dot(fwd);
+        float newLat = vel.dot(rgt);
+
+        // Dynamic lateral grip curve: planted street-tuner grip normally, silky slides on drift entry!
+        float gripBase = 10.8f * sp.baseGrip * (1.0f + custom.tireLvl * 0.08f);
+        float latGrip = gripBase;
+        if (inHandbrake && newFwd > 8.0f) {
+            latGrip = 1.95f / sp.baseDrift;
+        } else if (brakeDriftEntry && newFwd > 14.0f) {
+            latGrip = 3.05f / sp.baseDrift;
+        } else if (newFwd > 10.0f && std::abs(std::atan2(newLat, std::max(1.0f, newFwd))) > 0.24f) {
+            // Steering INTO the slide + throttle sustains a controllable power-slide;
+            // counter-steering or straightening the wheel cleanly hooks up and exits the drift!
+            if (inSteer * newLat > 0.5f) {
+                latGrip = gripBase * 1.25f; // crisp counter-steer recovery without pendulum fishtail
+            } else if (std::abs(inSteer) <= 0.15f) {
+                latGrip = gripBase * 0.92f; // straightening wheel smoothly hooks up out of the apex
+            } else {
+                float holdGrip = 3.85f / sp.baseDrift;
+                latGrip = lerpf(gripBase * 0.85f, holdGrip, clampf(throttle, 0.0f, 1.0f));
+            }
+        } else if (std::abs(inSteer) > 0.80f && newFwd > 32.0f) {
+            // Mild natural tail breakaway when throwing hard into fast sweepers
+            latGrip *= 0.82f;
+        }
+
+        // Apply lateral tire grip damping (keeping forward momentum!)
         newLat = dampf(newLat, 0.0f, latGrip, dt);
-        // Drift speed penalty kept gentle so drifting stays FUN and fast!
-        if (inHandbrake && absSpd > 10.0f) newFwd *= (1.0f - 0.12f * dt);
+
+        // Hard arcade slip cap (~55 deg) so the car stays thrillingly controllable instead of spinning out
+        if (newFwd > 8.0f) {
+            float maxLatForFwd = newFwd * 1.43f; // tan(55 deg) ≈ 1.43
+            newLat = clampf(newLat, -maxLatForFwd, maxLatForFwd);
+        }
+
         vel = fwd * newFwd + rgt * newLat;
         vel.y = 0.0f;
+        speed = newFwd;
+        lateralSpeed = newLat;
 
         pos += vel * dt;
 
         // Suspension pitch & roll
-        float longAccel = (engForce + brakeForce - drag);
         float targetPitch = clampf(-longAccel * 0.0022f, -0.055f, 0.055f);
         if (nosActive) targetPitch -= 0.025f;
-        float targetRoll = clampf(newLat * 0.0065f + angularVel * 0.018f, -0.085f, 0.085f);
+        float targetRoll = clampf(-newLat * 0.0042f + angularVel * 0.020f, -0.09f, 0.09f);
         pitch = dampf(pitch, targetPitch, 9.0f, dt);
         roll = dampf(roll, targetRoll, 10.0f, dt);
 
         // Wheel spin
         wheelSpin += newFwd * dt / 0.34f;
 
-        // Drift detection & combo scoring (charges NOS!)
-        float curSpd = vel.len();
-        float curSlip = (curSpd > 6.0f) ? std::atan2(std::abs(newLat), std::max(1.0f, std::abs(newFwd))) : 0.0f;
-        slipAngle = curSlip;
-        drifting = (curSpd > 13.0f && (curSlip > 0.19f || (inHandbrake && curSlip > 0.11f)));
-
-        if (drifting) {
-            driftTimer = 1.65f; // grace time to chain S-bend drifts!
-            float pts = (curSlip * curSpd * 32.0f) * dt;
-            driftComboScore += pts * driftMultiplier;
-            driftMultiplier = std::min(5.0f, 1.0f + std::floor(driftComboScore / 500.0f) * 0.5f);
-            // Drift charges NOS!
-            nos = std::min(1.0f, nos + 0.075f * dt * nosCapMult);
-        } else if (driftTimer > 0.0f) {
-            driftTimer -= dt;
-            if (driftTimer <= 0.0f && driftComboScore >= 60.0f) {
-                lastBankedScore = driftComboScore;
-                driftTotalScore += driftComboScore;
-                driftBankFade = 1.0f;
-                driftComboScore = 0.0f;
-                driftMultiplier = 1.0f;
-            } else if (driftTimer <= 0.0f) {
-                driftComboScore = 0.0f;
-                driftMultiplier = 1.0f;
-            }
-        }
-
         // --- Track projection, height following & guardrail collisions ---
+        // (Updated BEFORE drift scoring so wrongWay & wall-hit drift loss apply on the exact same tick!)
         prevTrackS = trackS;
         TrackSample ts;
         float h = pos.y;
@@ -648,6 +706,14 @@ struct CarState {
                     ev.wallHitForce = clampf(intoWall / 18.0f, 0.25f, 1.0f);
                     ev.sparkPos = pos + ts.right * (sign * 0.95f) + Vec3{0, 0.45f, 0};
                     impactCooldown = 0.22f;
+                    // Classic NFS Underground rule: hard guardrail slam cancels an unbanked drift combo!
+                    if (intoWall > 7.5f && driftComboScore >= 50.0f) {
+                        driftComboScore = 0.0f;
+                        driftMultiplier = 1.0f;
+                        driftTimer = 0.0f;
+                        driftLostFade = 1.0f;
+                        ev.driftLost = true;
+                    }
                 }
             }
             // Gently align nose away from wall so players never get stuck
@@ -656,8 +722,36 @@ struct CarState {
             yaw = wrapAngle(yaw + dyaw * clampf(dt * 4.5f, 0.0f, 0.2f));
         }
 
-        // Wrong way detection
-        wrongWay = (fwd.dot(ts.forward) < -0.35f && curSpd > 3.0f);
+        // Wrong way detection (always up-to-date before scoring!)
+        wrongWay = (fwd.dot(ts.forward) < -0.35f && vel.len() > 3.0f);
+
+        // --- Drift detection & non-compounding X1..X5 combo scoring (charges NOS!) ---
+        float curSpd = vel.len();
+        float sSlip = (curSpd > 5.0f && newFwd > 1.0f) ? std::atan2(newLat, newFwd) : 0.0f;
+        float curSlip = std::abs(sSlip);
+        signedSlipAngle = sSlip;
+        slipAngle = curSlip;
+
+        // Valid drift: moving forward (>29 km/h), not wrong way, realistic slip angle (9°-72° or 6°+ w/ handbrake)
+        bool validFwd = (newFwd > 8.0f && !wrongWay && !ev.driftLost);
+        float minSlip = inHandbrake ? 0.11f : 0.16f;
+        drifting = validFwd && curSlip >= minSlip && curSlip <= 1.25f;
+
+        if (drifting) {
+            driftTimer = 1.75f; // generous grace time to chain S-bends!
+            float angleFactor = std::sin(std::min(curSlip, 1.05f)); // peaks cleanly around 60 deg
+            float driftBonusMult = 0.85f + 0.15f * sp.baseDrift;
+            float rawPts = angleFactor * curSpd * 8.5f * driftBonusMult * dt;
+            driftComboScore += rawPts; // ALWAYS raw unmultiplied points (no exponential bug!)
+            driftMultiplier = driftMultiplierForRaw(driftComboScore);
+            // Drifting charges NOS smoothly!
+            nos = std::min(1.0f, nos + 0.075f * dt * nosCapMult);
+        } else if (driftTimer > 0.0f) {
+            driftTimer -= dt;
+            if (driftTimer <= 0.0f) {
+                bankActiveDrift();
+            }
+        }
 
         // Top speed tracking
         float kmh = curSpd * 3.6f;

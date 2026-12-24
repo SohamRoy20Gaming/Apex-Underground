@@ -965,7 +965,17 @@ private:
         if (in.pausePressed) { state = GameState::Paused; pauseCursor = 0; audio.paused.store(true); return; }
         if (in.camPressed) { camMode = (camMode + 1) % 3; audio.triggerClick(); }
         if (in.resetPressed && !isDragRace()) {
-            cars[0].resetAt(track, cars[0].trackS, 0.0f);
+            auto& p0 = cars[0];
+            int keepLap = p0.lap;
+            float keepBestLap = p0.bestLapTime, keepCurLap = p0.currentLapTime;
+            float keepDriftTotal = p0.driftTotalScore, keepBestDrift = p0.bestSingleDrift;
+            float keepStyle = p0.stylePoints, keepTop = p0.topSpeedKmh, keepNos = p0.nos;
+            float keepProg = p0.totalProgress;
+            p0.resetAt(track, p0.trackS, 0.0f);
+            p0.lap = keepLap; p0.bestLapTime = keepBestLap; p0.currentLapTime = keepCurLap;
+            p0.driftTotalScore = keepDriftTotal; p0.bestSingleDrift = keepBestDrift;
+            p0.stylePoints = keepStyle; p0.topSpeedKmh = keepTop; p0.nos = keepNos;
+            p0.totalProgress = keepProg;
             showToast("CAR RESET");
         }
 
@@ -1004,6 +1014,9 @@ private:
             audio.triggerImpact(ev.wallHitForce);
             screenShake = std::max(screenShake, ev.wallHitForce * 0.85f);
             renderer.spawnSparks(ev.sparkPos, -cars[0].forward(), 14);
+            if (ev.driftLost) {
+                showToast("WALL HIT - DRIFT LOST!");
+            }
         }
         if (ev.lapDone && !ev.raceDone) {
             audio.triggerLap();
@@ -1026,7 +1039,7 @@ private:
         audio.engineRpm.store(p.rpm);
         audio.throttle.store(p.throttle);
         audio.turboSpool.store(p.turboSpool);
-        audio.driftAmount.store(p.drifting ? clampf(p.slipAngle * 1.4f, 0.0f, 1.0f) : 0.0f);
+        audio.driftAmount.store(p.drifting ? clampf((p.slipAngle - 0.08f) * 1.8f, 0.15f, 1.0f) : 0.0f);
         audio.nosActive.store(p.nosActive ? 1.0f : 0.0f);
         audio.speedNorm.store(clampf(p.speedKmh() / 240.0f, 0.0f, 1.2f));
 
@@ -1076,8 +1089,7 @@ private:
 
     void finalizeRaceResults(bool playerKnockedOut) {
         auto& p = cars[0];
-        p.driftTotalScore += p.driftComboScore;
-        p.driftComboScore = 0;
+        p.bankActiveDrift();
         p.finishTime = raceTime;
         resultsPlace = p.place;
         resultsKnockedOut = playerKnockedOut;
@@ -1267,7 +1279,8 @@ private:
 
             float thr = (ai.speed < targetSpd) ? 1.0f : 0.25f;
             float brk = (ai.speed > targetSpd + 10.0f) ? 0.6f : 0.0f;
-            bool hb = (curveMag > 0.14f && ai.speed > 30.0f);
+            bool hb = isDriftRace() ? (curveMag > 0.065f && ai.speed > 20.0f)
+                                    : (curveMag > 0.14f && ai.speed > 30.0f);
             bool useNos = (curveMag < 0.03f && ai.nos > 0.5f && !includePlayer && cars[0].totalProgress > ai.totalProgress + 15.0f);
             ai.stepPhysics(dt, thr, brk, steer, hb, useNos, track, true);
         }
@@ -1316,8 +1329,8 @@ private:
         std::sort(order.begin(), order.end(), [&](int a, int b) {
             if (cars[a].eliminated != cars[b].eliminated) return !cars[a].eliminated;
             if (driftMode) {
-                float sa = cars[a].driftTotalScore + cars[a].driftComboScore;
-                float sb = cars[b].driftTotalScore + cars[b].driftComboScore;
+                float sa = cars[a].liveDriftTotal();
+                float sb = cars[b].liveDriftTotal();
                 return sa > sb;
             }
             if (cars[a].finished != cars[b].finished) return cars[a].finished;
@@ -1334,19 +1347,22 @@ private:
             if (c.eliminated) continue;
             const auto& sp = getCarSpecs()[c.specIdx % (int)getCarSpecs().size()];
             Vec3 rgt = c.right(), fwd = c.forward();
-            Vec3 tL = c.pos - rgt * (sp.width * 0.46f) - fwd * (sp.length * 0.31f);
-            Vec3 tR = c.pos + rgt * (sp.width * 0.46f) - fwd * (sp.length * 0.31f);
+            float wheelHalfW = sp.width * 0.5f + (c.custom.bodyKit ? 0.11f : 0.02f);
+            Vec3 tL = c.pos - rgt * wheelHalfW - fwd * (sp.length * 0.31f);
+            Vec3 tR = c.pos + rgt * wheelHalfW - fwd * (sp.length * 0.31f);
 
             if (c.drifting) {
                 if (hasPrevTire[i] && (tL - prevTireL[i]).lenSq() < 16.0f) {
-                    renderer.addSkid(prevTireL[i], tL, rgt, 0.26f);
-                    renderer.addSkid(prevTireR[i], tR, rgt, 0.26f);
+                    renderer.addSkid(prevTireL[i], tL, rgt, 0.28f);
+                    renderer.addSkid(prevTireR[i], tR, rgt, 0.28f);
                 }
-                // Tire smoke puffs
+                // Tire smoke puffs scaled cleanly by real slip angle!
+                float smokeI = clampf((c.slipAngle - 0.08f) * 2.2f, 0.22f, 1.0f);
                 Vec3 nc = getNeonPalette()[c.custom.neonIdx % (int)getNeonPalette().size()];
-                Vec4 sCol{lerpf(0.75f, nc.x, 0.22f), lerpf(0.78f, nc.y, 0.22f), lerpf(0.84f, nc.z, 0.22f), 0.34f};
-                renderer.spawnParticle(tL + Vec3{0, 0.18f, 0}, {0, 0.6f, 0}, sCol, 0.72f, 0.58f, 1.85f, 0);
-                renderer.spawnParticle(tR + Vec3{0, 0.18f, 0}, {0, 0.6f, 0}, sCol, 0.72f, 0.58f, 1.85f, 0);
+                Vec4 sCol{lerpf(0.75f, nc.x, 0.20f), lerpf(0.78f, nc.y, 0.20f), lerpf(0.84f, nc.z, 0.20f), 0.20f + 0.24f * smokeI};
+                float sz = 0.55f + 0.45f * smokeI;
+                renderer.spawnParticle(tL + Vec3{0, 0.18f, 0}, {0, 0.6f, 0}, sCol, sz, 0.58f, 1.95f, 0);
+                renderer.spawnParticle(tR + Vec3{0, 0.18f, 0}, {0, 0.6f, 0}, sCol, sz, 0.58f, 1.95f, 0);
             }
             if (c.scrapeIntensity > 0.25f) {
                 renderer.spawnSparks(c.pos + rgt * (c.lateralOffset > 0 ? 1.0f : -1.0f) + Vec3{0, 0.42f, 0},
@@ -1424,6 +1440,14 @@ private:
         ui.text("CASH  " + fmtCash(save.cash), lx + 4.0f * s, H - 102.0f * s, 0.56f * s, {0.35f, 1.0f, 0.55f, 1.0f});
         ui.text("WASD DRIVE  |  SPACE DRIFT  |  SHIFT NOS", lx + 4.0f * s, H - 62.0f * s, 0.34f * s, {0.78f, 0.84f, 0.94f, 0.86f});
         ui.text("ENTER SELECT  |  F11 FULLSCREEN  |  M MUSIC", lx + 4.0f * s, H - 38.0f * s, 0.30f * s, {0.62f, 0.70f, 0.84f, 0.78f});
+
+        // Bottom-right credit badge
+        std::string credit = "Made by Antigravity & SohamRoy20";
+        float cScale = 0.36f * s;
+        float cw = ui.measureText(credit, cScale) + 28.0f * s;
+        ui.rect(W - cw - 20.0f * s, H - 46.0f * s, cw, 28.0f * s, {0.015f, 0.025f, 0.06f, 0.68f}, -0.18f);
+        ui.rect(W - cw - 20.0f * s, H - 19.0f * s, cw, 2.0f * s, {0.0f, 0.90f, 1.0f, 0.75f}, -0.18f);
+        ui.textRight(credit, W - 32.0f * s, H - 42.0f * s, cScale, {0.86f, 0.92f, 1.0f, 0.92f});
     }
 
     void drawCareerUI() {
@@ -1676,22 +1700,24 @@ private:
         // --- TOP-LEFT ---
         if (driftMode) {
             const auto& ev = getCareerEvents()[activeCareerEvent];
-            int totalD = int(p.driftTotalScore + p.driftComboScore);
-            ui.rect(24, 20, 268, 128, panelBg, -0.10f);
-            ui.rect(24, 20, 5, 128, {1.0f, 0.82f, 0.16f, 1.0f}, -0.10f);
+            int totalD = int(p.liveDriftTotal());
+            ui.rect(24, 20, 276, 130, panelBg, -0.10f);
+            ui.rect(24, 20, 5, 130, {1.0f, 0.82f, 0.16f, 1.0f}, -0.10f);
             ui.text("LAP " + std::to_string(std::min(p.lap, track.theme.laps)) + "/" + std::to_string(track.theme.laps),
                     42, 26, 0.44f, teal);
             ui.text("TOTAL: " + std::to_string(totalD) + " / " + std::to_string(ev.driftTarget),
-                    42, 56, 0.38f, totalD >= ev.driftTarget ? Vec4{0.32f, 1.0f, 0.55f, 1.0f} : Vec4{1, 1, 1, 1});
-            ui.text("BEST:  " + std::to_string(int(p.lastBankedScore)), 42, 82, 0.36f, {0.78f, 0.88f, 0.96f, 0.9f});
-            float nextMult = std::min(5.0f, p.driftMultiplier + 0.5f);
+                    42, 56, 0.37f, totalD >= ev.driftTarget ? Vec4{0.32f, 1.0f, 0.55f, 1.0f} : Vec4{1, 1, 1, 1});
+            ui.text("BEST:  " + std::to_string(int(p.bestSingleDrift)), 42, 83, 0.36f, {0.78f, 0.88f, 0.96f, 0.9f});
+            float nextReq = CarState::nextDriftMultiplierThreshold(p.driftComboScore);
             char mBuf[48];
-            std::snprintf(mBuf, sizeof(mBuf), "GAIN X%.1f AT %d", nextMult, int(std::floor(p.driftComboScore / 500.0f) + 1.0f) * 500);
-            ui.text(mBuf, 42, 110, 0.30f, {1.0f, 0.82f, 0.16f, 0.92f});
-            // Bold yellow multiplier badge!
-            char xBuf[16];
-            std::snprintf(xBuf, sizeof(xBuf), "X%.1f", p.driftMultiplier);
-            ui.textRight(xBuf, 278, 22, 0.72f, {1.0f, 0.86f, 0.14f, 1.0f});
+            if (nextReq > 0.0f) {
+                std::snprintf(mBuf, sizeof(mBuf), "GAIN X%d AT %d", int(p.driftMultiplier) + 1, int(nextReq));
+            } else {
+                std::snprintf(mBuf, sizeof(mBuf), "MULTIPLIER MAXED!");
+            }
+            ui.text(mBuf, 42, 112, 0.30f, nextReq > 0.0f ? Vec4{1.0f, 0.82f, 0.16f, 0.92f} : Vec4{0.32f, 1.0f, 0.55f, 1.0f});
+            // Bold yellow integer multiplier badge!
+            ui.textRight("X" + std::to_string(int(p.driftMultiplier)), 284, 22, 0.72f, {1.0f, 0.86f, 0.14f, 1.0f});
         } else {
             ui.rect(24, 20, 232, 100, panelBg, -0.10f);
             ui.rect(24, 20, 5, 100, inCareer ? eventTypeColor(getCareerEvents()[activeCareerEvent].type) : teal, -0.10f);
@@ -1733,7 +1759,7 @@ private:
             ui.text(std::to_string(k + 1) + ". " + c.driverName, rx + 16, sy, 0.34f, rowCol);
             std::string rightTxt;
             if (c.eliminated) rightTxt = "KNOCKED OUT";
-            else if (driftMode) rightTxt = std::to_string(int(c.driftTotalScore + c.driftComboScore));
+            else if (driftMode) rightTxt = std::to_string(int(c.liveDriftTotal()));
             else if (c.isPlayer) rightTxt = std::to_string((int)std::round(displaySpeed(c.speedKmh()))) + (save.useMph ? " MPH" : " KMH");
             else {
                 float gap = (p.totalProgress - c.totalProgress);
@@ -1748,18 +1774,28 @@ private:
         ui.text("STYLE", rx + 16, styY + 2, 0.32f, teal);
         ui.textRight(std::to_string(int(p.stylePoints)), rx + rw - 16, styY + 2, 0.36f, {1.0f, 0.86f, 0.20f, 1.0f});
 
-        // --- TOP-CENTER: Floating yellow italic DRIFT combo ---
-        if (p.driftComboScore > 30.0f) {
+        // --- TOP-CENTER: Floating yellow italic DRIFT combo / bank / wall-hit lost ---
+        if (p.driftLostFade > 0.02f) {
+            ui.textCentered("DRIFT LOST!", W * 0.5f, 80, 0.78f, {1.0f, 0.22f, 0.26f, p.driftLostFade});
+        } else if (p.driftComboScore > 20.0f) {
             float cx = W * 0.5f;
-            float pulse = 1.0f + 0.06f * std::sin(globalTime * 16.0f);
+            float pulse = 1.0f + 0.05f * std::sin(globalTime * 16.0f);
             char buf[64];
-            std::snprintf(buf, sizeof(buf), "DRIFT %d", (int)p.driftComboScore);
-            ui.textCentered(buf, cx, 78, 0.92f * pulse, {1.0f, 0.86f, 0.14f, 1.0f});
-            ui.rect(cx - 110, 128, 220 * clampf(p.driftTimer / 1.65f, 0.0f, 1.0f), 4, {1.0f, 0.86f, 0.14f, 0.95f}, -0.20f);
-        } else if (p.driftBankFade > 0.02f && p.lastBankedScore >= 60.0f) {
+            if (p.driftMultiplier > 1.0f) {
+                std::snprintf(buf, sizeof(buf), "DRIFT %d  X%d", (int)p.driftComboScore, (int)p.driftMultiplier);
+            } else {
+                std::snprintf(buf, sizeof(buf), "DRIFT %d", (int)p.driftComboScore);
+            }
+            ui.textCentered(buf, cx, 76, 0.88f * pulse, {1.0f, 0.86f, 0.14f, 1.0f});
+            ui.rect(cx - 115, 128, 230 * clampf(p.driftTimer / 1.75f, 0.0f, 1.0f), 4, {1.0f, 0.86f, 0.14f, 0.95f}, -0.20f);
+        } else if (p.driftBankFade > 0.02f && p.lastBankedScore >= 50.0f) {
             char buf[64];
-            std::snprintf(buf, sizeof(buf), "+%d DRIFT!", (int)p.lastBankedScore);
-            ui.textCentered(buf, W * 0.5f, 82, 0.72f, {0.25f, 1.0f, 0.55f, p.driftBankFade});
+            if (p.lastBankedMult > 1.0f) {
+                std::snprintf(buf, sizeof(buf), "+%d DRIFT! (%d X%d)", (int)p.lastBankedScore, (int)p.lastBankedRaw, (int)p.lastBankedMult);
+            } else {
+                std::snprintf(buf, sizeof(buf), "+%d DRIFT!", (int)p.lastBankedScore);
+            }
+            ui.textCentered(buf, W * 0.5f, 82, 0.68f, {0.25f, 1.0f, 0.55f, p.driftBankFade});
         }
 
         // Wrong way warning
@@ -1835,8 +1871,10 @@ private:
         if (driftMode) {
             float deg = clampf(p.slipAngle * RAD2DEG, 0.0f, 90.0f);
             float dF = deg / 90.0f;
-            ui.arc(mx, my, mrIn, mrOut, aStart, lerpf(aStart, aEnd, dF), std::max(2, int(dF * 24)), {1.0f, 0.84f, 0.16f, 1.0f});
-            ui.textCentered(std::to_string((int)deg), mx, my - 16, 0.44f, {1.0f, 0.86f, 0.16f, 1.0f});
+            Vec4 aCol = (deg > 45.0f) ? Vec4{1.0f, 0.42f, 0.14f, 1.0f}
+                      : (deg >= 10.0f ? Vec4{1.0f, 0.86f, 0.16f, 1.0f} : teal);
+            ui.arc(mx, my, mrIn, mrOut, aStart, lerpf(aStart, aEnd, dF), std::max(2, int(dF * 24)), aCol);
+            ui.textCentered(std::to_string((int)deg), mx, my - 16, 0.44f, aCol);
             ui.textCentered("ANGLE", mx, my + 8, 0.24f, {0.82f, 0.88f, 0.96f, 0.88f});
         } else {
             float tF = clampf(p.turboSpool, 0.0f, 1.0f);
